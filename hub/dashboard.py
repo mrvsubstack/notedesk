@@ -423,6 +423,7 @@ svg text{fill:var(--faint);font-size:10px}
 .cm li a{text-decoration:none}
 pre.brief{white-space:pre-wrap;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--soft);border-radius:12px;padding:12px;max-height:340px;overflow:auto;margin:10px 0 0}
 details summary{cursor:pointer;color:var(--muted);font-size:13px}
+details.quiet{margin-top:12px;border-top:1px dashed var(--line);padding-top:10px}
 .cards{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(240px,1fr))}
 .list{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:8px}
 .list li{display:flex;gap:10px;font-size:13px;min-width:0}
@@ -444,6 +445,10 @@ const money = o => !o || !Object.keys(o).length ? '<span class="na">–</span>' 
 const m = D.money || {}, w = D.week, q = D.queue, day = D.daily || [], L = D.latest;
 const stale = D.free_date && !D.sample && (Date.now() - new Date(D.free_date)) / 864e5 > 7;
 const noteMoney = o => !o || !Object.keys(o).length ? '<span class="na">–</span>' : Object.entries(o).map(([c, v]) => c === 'SUBSTACK' ? Number(v).toLocaleString() : cur(v, c)).join(' + ');
+const firstDay = day.findIndex(r => r.imp || r.notes);
+const chartDays = firstDay < 0 ? day : day.slice(Math.min(firstDay, Math.max(0, day.length - 7)));
+const quietCard = c => c.tone === 'neutral' && !c.score && !c.paid && !(c.revenue && Object.keys(c.revenue).length);
+const pl = (v, one, many) => n(v) + ' ' + (Number(v) === 1 ? one : (many || one + 's'));
 const pct = (a, b) => b ? (100 * a / b).toFixed(1) + '%' : '–';
 const sum = (a, k) => a.reduce((t, x) => t + (x[k] || 0), 0);
 const COLORS = {'Feed': 'var(--c1)', 'Notes': 'var(--c2)', 'Profile page': 'var(--c3)', 'Search': 'var(--c4)', 'Other': 'var(--c5)'};
@@ -568,7 +573,7 @@ document.getElementById('app').innerHTML = `
         <span class="when">Posted ${esc(L.when)}${D.sample ? '' : ' ET'}</span>
         <div class="chips">
           <div class="chip">Impressions <b>${n(L.imp)}</b></div>
-          <div class="chip">Usual <b>${n(L.avg)}</b></div>
+          <div class="chip">Usual <b>${L.avg ? n(L.avg) : '<span class="na">–</span>'}</b></div>
           <div class="chip">Likes <b>${n(L.likes)}</b></div>
           <div class="chip">Restacks <b>${n(L.restacks)}</b></div>
           <div class="chip">Replies <b>${n(L.replies)}</b></div>
@@ -585,10 +590,10 @@ document.getElementById('app').innerHTML = `
     <div class="card">
       <div class="row"><div class="k">Notes impressions</div><span class="note" style="margin:0">last 7 days</span></div>
       <div class="big">${n(w.views)}</div>
-      <div class="tags"><span class="tag">${n(w.notes)} Notes</span><span class="tag">${n(w.likes)} likes</span><span class="tag">${n(w.restacks)} restacks</span><span class="tag">${n(w.clicks)} link clicks</span><span class="tag">${n(readers)} readers</span></div>
-      <div class="row" style="margin-bottom:4px"><span class="note" style="margin:0">Impressions per day · last ${day.length} days</span>
+      <div class="tags"><span class="tag">${pl(w.notes, 'Note')}</span><span class="tag">${pl(w.likes, 'like')}</span><span class="tag">${pl(w.restacks, 'restack')}</span><span class="tag">${pl(w.clicks, 'link click')}</span><span class="tag">${n(readers)} readers</span></div>
+      <div class="row" style="margin-bottom:4px"><span class="note" style="margin:0">Impressions per day · last ${chartDays.length} days</span>
         <div class="legend">${Object.keys(COLORS).map(k => `<span><i style="background:${COLORS[k]}"></i>${k}</span>`).join('')}</div></div>
-      ${stacked(day)}
+      ${stacked(chartDays)}
     </div>
 
     <div class="card ins"><div class="row"><h2 style="margin:0">Insights</h2><span class="note" style="margin:0">from the last 7 days</span></div>
@@ -614,11 +619,12 @@ document.getElementById('app').innerHTML = `
   </div>
   <div class="card" style="margin-bottom:14px" id="review"><h2>Review cards</h2>
     <p class="note" style="margin:-4px 0 12px">Each Note on day 1, 3 and 7, compared with your usual Note at the same age. Score = likes + 2 × restacks + 2 × replies. <b>Went viral</b> = 5× your usual score or impressions.</p>
-    <div class="cards">${D.cards.map(c => `<div class="rc ${c.tone === 'viral' ? 'viral' : ''}"><span class="pill ${c.tone}">${c.tone === 'viral' ? '🔥 ' : ''}${esc(c.verdict)}</span><div class="t">${esc(c.first)}</div>
+    <div class="cards">${D.cards.filter(c => !quietCard(c)).map(c => `<div class="rc ${c.tone === 'viral' ? 'viral' : ''}"><span class="pill ${c.tone}">${c.tone === 'viral' ? '🔥 ' : ''}${esc(c.verdict)}</span><div class="t">${esc(c.first)}</div>
       ${c.paid || c.free ? `<div class="nums" style="color:var(--ok);font-weight:700">💰 ${c.revenue && Object.keys(c.revenue).length ? 'made ' + noteMoney(c.revenue) + ' · ' : ''}${n(c.paid)} paid · ${n(c.free)} free subscriptions</div>` : ''}
-      <div class="nums">${c.label} · ${n(c.likes)} likes · ${n(c.restacks)} restacks · ${n(c.replies)} replies</div>
-      ${c.views != null ? `<div class="nums">${n(c.views)} impressions${c.avg != null ? ' (your average ' + n(c.avg) + ')' : ''}${c.clicks ? ' · ' + n(c.clicks) + ' link clicks' : ''}</div>` : ''}
-      <div class="nums">Score ${c.score}${c.usual != null ? ' vs usual ' + c.usual : ''}${c.url !== '#' ? ` · <a href="${esc(c.url)}" target="_blank" rel="noopener">open</a>` : ''}</div></div>`).join('') || '<p class="na">Cards appear one day after a Note posts.</p>'}</div></div>
+      <div class="nums">${c.label} · ${pl(c.likes, 'like')} · ${pl(c.restacks, 'restack')} · ${pl(c.replies, 'reply', 'replies')}</div>
+      ${c.views != null ? `<div class="nums">${pl(c.views, 'impression')}${c.avg ? ' (your average ' + n(c.avg) + ')' : ''}${c.clicks ? ' · ' + pl(c.clicks, 'link click') : ''}</div>` : ''}
+      <div class="nums">Score ${c.score}${c.usual != null ? ' vs usual ' + c.usual : ''}${c.url !== '#' ? ` · <a href="${esc(c.url)}" target="_blank" rel="noopener">open</a>` : ''}</div></div>`).join('') || (D.cards.length ? '' : '<p class="na">Cards appear one day after a Note posts.</p>')}</div>
+    ${D.cards.filter(quietCard).length ? `<details class="quiet"><summary>${D.cards.filter(quietCard).length} more ${D.cards.filter(quietCard).length === 1 ? 'Note' : 'Notes'} with no reactions yet</summary><ul class="list" style="margin-top:8px">${D.cards.filter(quietCard).map(c => `<li><time>${esc(c.label)}</time><span>${c.url !== '#' ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.first)}</a>` : esc(c.first)}</span></li>`).join('')}</ul></details>` : ''}</div>
   <div class="two" id="talk">
     <div class="card"><h2>Comments waiting for you</h2>
       <p class="note" style="margin-top:0">${C ? `${n(C.new)} new in ${C.days} days · ${n(C.unanswered)} not answered${C.errors && C.errors.length ? ' · could not read ' + esc(C.errors.join('; ')) : ''}` : 'Run python3 hub/comments.py (the queue server does it every hour).'}</p>
@@ -638,7 +644,7 @@ document.getElementById('app').innerHTML = `
   <p class="foot">NoteDesk · runs on your computer · nothing posts without your click${D.sample ? ' · sample data: made-up numbers, not anyone\'s real results' : ' · numbers ' + esc(D.asof)}</p>
 `;
 function bars(o, hint) {
-  const e = Object.entries(o || {}), max = Math.max(1, ...e.map(x => x[1]));
+  const e = Object.entries(o || {}).filter(x => x[1]), max = Math.max(1, ...e.map(x => x[1]));
   if (!e.length) return '<p class="note">Appears after NoteDesk fetches your Note stats.</p>';
   return `<p class="note" style="margin:-4px 0 10px">${hint}</p>` + e.map(([k, v]) => `<div style="display:grid;grid-template-columns:110px 1fr 56px;gap:8px;align-items:center;font-size:13px;margin:6px 0">
     <span><i style="display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:${COLORS[k] || 'var(--accent)'}"></i>${esc(k)}</span><span style="background:var(--soft);border-radius:5px;height:10px;overflow:hidden"><i style="display:block;height:100%;width:${(100 * v / max).toFixed(1)}%;background:${COLORS[k] || 'var(--accent)'};border-radius:5px"></i></span>
