@@ -79,7 +79,7 @@ def summarize(cards):
     """Turns Substack's Note stats cards into plain numbers:
     impressions (times shown on screen), your average at the same age, interactions and their kinds
     (likes, link clicks...), where it was seen (surfaces) and who saw it (audience: unique people by type)."""
-    out = {"impressions": None, "average": None, "interactions": None, "kinds": {}, "surfaces": {}, "audience": {}}
+    out = {"impressions": None, "average": None, "interactions": None, "kinds": {}, "surfaces": {}, "audience": {}, "extra": {}}
     for c in cards or []:
         cid, head = c.get("cardId"), (c.get("headers") or [{}])[0]
         if cid == "impressions":
@@ -92,6 +92,12 @@ def summarize(cards):
             out["kinds"] = {i["title"]: i.get("value", 0) for i in c.get("items", []) if i.get("title")}
         elif cid in ("surfaces", "audience"):
             out[cid] = {i["title"]: i.get("value", 0) for i in c.get("items", []) if i.get("title")}
+        elif cid:
+            # Any other card Substack shows (revenue, new paid and free subscribers, new followers...): kept as-is,
+            # so new cards are picked up without a code change. valueType says if the number is money.
+            out["extra"][cid] = {"title": head.get("title") or cid, "value": head.get("value"),
+                                 "type": head.get("valueType"), "currency": head.get("currency") or head.get("currencyCode"),
+                                 "items": {i["title"]: i.get("value", 0) for i in c.get("items", []) if i.get("title")}}
     return out
 
 

@@ -40,20 +40,61 @@ def at_age(note, days):
 
 
 def summ(n):
-    return (n.get("views") or {}).get("summary") or {}
+    """The Note's stats, re-read from the saved cards so cards added later (revenue, subscribers) count too."""
+    v = n.get("views") or {}
+    if v.get("cards"):
+        from stats import summarize
+        return summarize(v["cards"])
+    return v.get("summary") or {}
 
 
 def conversions(n):
-    """Paid and free subscriptions Substack credits to this Note, from its Note stats ("interactions").
-    Any row whose name mentions "paid" counts as paid; other rows mentioning "subscri" count as free."""
+    """Paid and free subscribers Substack credits to this Note, from its Note stats.
+    Looks at the interaction rows and at any extra card (Substack's "new paid subscribers" style cards):
+    a name with "paid" counts as paid, another name with "subscri" counts as free. Money cards are left out here."""
+    sm = summ(n)
+    rows = dict(sm.get("kinds") or {})
+    for cid, c in (sm.get("extra") or {}).items():
+        if c.get("type") == "currency":
+            continue
+        card = f"{cid} {c.get('title')}"
+        if c.get("items") and "subscri" in card.lower():
+            for k, v in c["items"].items():  # rows like "Paid" / "Free" under a subscribers card
+                rows[f"{k} subscription" if "paid" in k.lower() else f"free {k} subscription"] = v
+        elif isinstance(c.get("value"), (int, float)):
+            rows[card] = c["value"]
     paid = free = 0
-    for k, v in ((summ(n).get("kinds") or {}).items()):
+    for k, v in rows.items():
         name = k.lower()
-        if "paid" in name:
+        if "paid" in name and "revenue" not in name:
             paid += v or 0
         elif "subscri" in name:
             free += v or 0
     return paid, free
+
+
+def revenue(n):
+    """Money Substack credits to this Note, per currency ({"USD": 12.0}). Only cards Substack marks as money."""
+    out = {}
+    for cid, c in (summ(n).get("extra") or {}).items():
+        name = f"{cid} {c.get('title')}".lower()
+        if isinstance(c.get("value"), (int, float)) and (c.get("type") == "currency" or "revenue" in name or "earn" in name):
+            cur = (c.get("currency") or "Substack").upper()
+            out[cur] = out.get(cur, 0) + c["value"]
+    return out
+
+
+def add_rev(notes):
+    out = {}
+    for n in notes:
+        for k, v in revenue(n).items():
+            out[k] = out.get(k, 0) + v
+    return out
+
+
+def new_followers(n):
+    return sum(c["value"] for cid, c in (summ(n).get("extra") or {}).items()
+               if "follow" in f"{cid} {c.get('title')}".lower() and isinstance(c.get("value"), (int, float)))
 
 
 def add_up(notes, key):
@@ -96,7 +137,7 @@ def review_cards(notes, now):
             else:
                 verdict, tone = "About usual", "neutral"
             paid, free = conversions(n)
-            cards.append({"paid": paid, "free": free, "clicks": clicks, "avg": avg, "label": label, "first": n["first"], "url": n["url"], "likes": s[1], "restacks": s[2],
+            cards.append({"paid": paid, "free": free, "revenue": revenue(n), "clicks": clicks, "avg": avg, "label": label, "first": n["first"], "url": n["url"], "likes": s[1], "restacks": s[2],
                           "replies": s[3], "score": sc, "usual": usual, "views": views, "verdict": verdict, "tone": tone,
                           "when": s[0]})
     tone_rank = {"viral": 0, "good": 1, "bad": 2, "neutral": 3}
@@ -157,7 +198,7 @@ def best_note(notes, now, tz):
     if not week:
         return latest_note(notes, now, tz)
     last = lambda n: n["snapshots"][-1] if n["snapshots"] else [None, 0, 0, 0]
-    n = max(week, key=lambda x: (conversions(x)[0], score(last(x)), summ(x).get("impressions") or 0, x["date"]))
+    n = max(week, key=lambda x: (sum(revenue(x).values()), conversions(x)[0], score(last(x)), summ(x).get("impressions") or 0, x["date"]))
     out = latest_note({"x": n}, now, tz)
     out["num"] = sum(1 for m in notes.values() if ts(m["date"]) <= ts(n["date"]))
     out["label"] = "Best Note this week"
@@ -175,7 +216,7 @@ def latest_note(notes, now, tz):
     return {"first": n["first"], "url": n["url"], "when": ts(n["date"]).astimezone(tz).strftime("%b %-d, %H:%M"),
             "iso": ts(n["date"]).isoformat(), "num": len(posted), "likes": last[1], "restacks": last[2], "replies": last[3],
             "imp": sm.get("impressions"), "avg": sm.get("average"), "clicks": (sm.get("kinds") or {}).get("Link click"),
-            "label": "Latest Note", "paid": conversions(n)[0], "free": conversions(n)[1]}
+            "label": "Latest Note", "paid": conversions(n)[0], "free": conversions(n)[1], "revenue": revenue(n), "followers": new_followers(n)}
 
 
 def comments_summary():
@@ -216,9 +257,10 @@ def real_data():
                      "replies": sum(last(n)[3] for n in week), "views": sum(views) if views else None,
                      "clicks": add_up(week, "kinds").get("Link click") if views else None,
                      "kinds": add_up(week, "kinds"), "surfaces": add_up(week, "surfaces"), "audience": add_up(week, "audience"),
+                     "revenue_notes": add_rev(week), "followers_notes": sum(new_followers(n) for n in week),
                      "paid_notes": sum(conversions(n)[0] for n in week), "free_notes": sum(conversions(n)[1] for n in week),
-                     "converters": sorted([{"first": n["first"], "url": n["url"], "paid": conversions(n)[0], "free": conversions(n)[1]}
-                                           for n in week if conversions(n)[0]], key=lambda x: -x["paid"])[:5]},
+                     "converters": sorted([{"first": n["first"], "url": n["url"], "paid": conversions(n)[0], "free": conversions(n)[1], "revenue": revenue(n)}
+                                           for n in week if conversions(n)[0] or revenue(n)], key=lambda x: (-sum(x["revenue"].values()), -x["paid"]))[:5]},
             "cards": review_cards(notes, now), "queue": queue_summary(cfg, tz),
             "tz": str(tz), "daily": daily_series(notes, now, tz), "latest": best_note(notes, now, tz),
             "comments": comments_summary(), "inbox": funnel.load(DATA / "inbox.json", None),
@@ -229,6 +271,7 @@ def sample_data():
     f = funnel.sample_data()
     hist = [{"d": (date(2031, 1, 1) + timedelta(days=7 * i)).isoformat(), "free": 11000 + 140 * i, "paid": 30 + i} for i in range(9)]
     card = lambda label, first, l, r, rp, v, verdict, tone: {"paid": 3 if tone == "viral" else 1 if tone == "good" else 0,
+                                                            "revenue": {"USD": 24.0} if tone == "viral" else {"USD": 8.0} if tone == "good" else {},
                                                             "free": v // 300, "clicks": v // 60, "avg": 880, "label": label, "first": first, "url": "#", "likes": l, "restacks": r,
                                                             "replies": rp, "score": l + 2 * r + 2 * rp, "usual": 12, "views": v,
                                                             "verdict": verdict, "tone": tone}
@@ -236,9 +279,9 @@ def sample_data():
             "money": f["money"], "error": None, "rows": f["rows"], "history": hist,
             "week": {"notes": 21, "likes": 340, "restacks": 41, "replies": 57, "views": 18400, "clicks": 260,
                      "kinds": {"Like": 340, "Link click": 260, "Profile visit": 120, "Restack": 41, "Free subscription": 38, "Paid subscription": 4},
-                     "paid_notes": 4, "free_notes": 38,
-                     "converters": [{"first": "YOUR FIRST LINE DECIDES WHETHER ANYONE READS THE SECOND.", "url": "#", "paid": 3, "free": 21},
-                                    {"first": "STOP SAVING PROMPTS YOU NEVER REUSE.", "url": "#", "paid": 1, "free": 9}],
+                     "paid_notes": 4, "free_notes": 38, "revenue_notes": {"USD": 32.0}, "followers_notes": 96,
+                     "converters": [{"first": "YOUR FIRST LINE DECIDES WHETHER ANYONE READS THE SECOND.", "url": "#", "paid": 3, "free": 21, "revenue": {"USD": 24.0}},
+                                    {"first": "STOP SAVING PROMPTS YOU NEVER REUSE.", "url": "#", "paid": 1, "free": 9, "revenue": {"USD": 8.0}}],
                      "surfaces": {"Feed": 9800, "Notes": 4100, "Profile page": 2300, "Notifications": 1400, "Search": 800},
                      "audience": {"Unconnected": 6200, "Followers": 3900, "Subscribers": 2100}},
             "cards": [card("Day 3", "YOUR FIRST LINE DECIDES WHETHER ANYONE READS THE SECOND.", 186, 31, 24, 6400, "Went viral", "viral"),
@@ -261,7 +304,7 @@ def sample_data():
                                    "text": "Tried it this morning. Saved me a rewrite.", "answered": False}]},
             "latest": {"first": "YOUR FIRST LINE DECIDES WHETHER ANYONE READS THE SECOND.", "url": "#", "when": "Jan 2, 09:00", "iso": None, "num": 209,
                        "likes": 186, "restacks": 31, "replies": 24, "imp": 6400, "avg": 880, "clicks": 96, "label": "Best Note this week",
-                       "score": 296, "of": 21, "paid": 3, "free": 21}}
+                       "score": 296, "of": 21, "paid": 3, "free": 21, "revenue": {"USD": 24.0}, "followers": 58}}
 
 
 def sample_daily():
@@ -400,6 +443,7 @@ const cur = (v, c) => new Intl.NumberFormat(undefined, {style: 'currency', curre
 const money = o => !o || !Object.keys(o).length ? '<span class="na">–</span>' : Object.entries(o).map(([c, v]) => cur(v, c)).join('<span class="na"> + </span>');
 const m = D.money || {}, w = D.week, q = D.queue, day = D.daily || [], L = D.latest;
 const stale = D.free_date && !D.sample && (Date.now() - new Date(D.free_date)) / 864e5 > 7;
+const noteMoney = o => !o || !Object.keys(o).length ? '<span class="na">–</span>' : Object.entries(o).map(([c, v]) => c === 'SUBSTACK' ? Number(v).toLocaleString() : cur(v, c)).join(' + ');
 const pct = (a, b) => b ? (100 * a / b).toFixed(1) + '%' : '–';
 const sum = (a, k) => a.reduce((t, x) => t + (x[k] || 0), 0);
 const COLORS = {'Feed': 'var(--c1)', 'Notes': 'var(--c2)', 'Profile page': 'var(--c3)', 'Search': 'var(--c4)', 'Other': 'var(--c5)'};
@@ -474,7 +518,7 @@ const viralCard = (D.cards || []).find(c => c.tone === 'viral');
 if (viralCard) insights.unshift(['Viral', `<b>"${esc(viralCard.first.slice(0, 60))}"</b> went far past your usual Note: score <b>${viralCard.score}</b> vs <b>${viralCard.usual ?? '–'}</b>. Write the next one in the same pattern.`, 'hot']);
 const C = D.comments, IB = D.inbox;
 if (w.paid_notes) { const top = (w.converters || [])[0];
-  insights.unshift(['Money', `Your Notes made <b>${w.paid_notes}</b> paid ${w.paid_notes === 1 ? 'subscriber' : 'subscribers'} this week${top ? `, <b>${top.paid}</b> from "${esc(top.first.slice(0, 50))}"` : ''}. Write the next one in that pattern.`, 'hot']); }
+  insights.unshift(['Money', `Your Notes made <b>${w.paid_notes}</b> paid ${w.paid_notes === 1 ? 'subscriber' : 'subscribers'}${w.revenue_notes && Object.keys(w.revenue_notes).length ? ' and <b>' + noteMoney(w.revenue_notes) + '</b>' : ''} this week${top ? `, the most from "${esc(top.first.slice(0, 50))}"` : ''}. Write the next one in that pattern.`, 'hot']); }
 if (C && C.unanswered) insights.unshift(['Reply', `<b>${C.unanswered}</b> ${C.unanswered === 1 ? 'comment is' : 'comments are'} waiting for your answer. Replies keep readers coming back.`, 'hot']);
 if (w.views && !(C && C.unanswered) && !viralCard) insights.push(['Clicks', `<b>${n(w.clicks || 0)}</b> link clicks from <b>${n(w.views)}</b> impressions (<b>${pct(w.clicks || 0, w.views)}</b>). Clicks are the step before a sign-up.`, 'hot']);
 else if (w.views) insights.push(['Clicks', `<b>${n(w.clicks || 0)}</b> link clicks from <b>${n(w.views)}</b> impressions (<b>${pct(w.clicks || 0, w.views)}</b>).`]);
@@ -518,7 +562,7 @@ document.getElementById('app').innerHTML = `
   <section class="hero" id="overview">
     <div class="card">${L ? `<div class="latest">
       <div class="cover"><span class="no">Note #${n(L.num)}</span><div class="hd">${hook(L.first)}</div>
-        <span class="live">${L.paid ? '💰 ' + L.paid + ' paid ' + (L.paid === 1 ? 'subscriber' : 'subscribers') : L.score != null ? 'score ' + n(L.score) : n(L.likes + L.restacks + L.replies) + ' reactions'}</span><div class="by"><span>@${esc(D.handle)}</span><span>${esc(L.when)}</span></div></div>
+        <span class="live">${L.revenue && Object.keys(L.revenue).length ? '💰 made ' + noteMoney(L.revenue) : L.paid ? '💰 ' + L.paid + ' paid ' + (L.paid === 1 ? 'subscriber' : 'subscribers') : L.score != null ? 'score ' + n(L.score) : n(L.likes + L.restacks + L.replies) + ' reactions'}</span><div class="by"><span>@${esc(D.handle)}</span><span>${esc(L.when)}</span></div></div>
       <div><div class="eyebrow">${esc(L.label || 'Latest Note')}${L.of ? ` · top of ${n(L.of)}` : ''}</div>
         <div class="title">${L.url && L.url !== '#' ? `<a href="${esc(L.url)}" target="_blank" rel="noopener" style="text-decoration:none">${esc(L.first)}</a>` : esc(L.first)}</div>
         <span class="when">Posted ${esc(L.when)}${D.sample ? '' : ' ET'}</span>
@@ -531,6 +575,8 @@ document.getElementById('app').innerHTML = `
           <div class="chip">Link clicks <b>${n(L.clicks)}</b></div>
           <div class="chip" style="${L.paid ? 'background:var(--okbg);color:var(--ok)' : ''}">Paid subs <b>${n(L.paid)}</b></div>
           <div class="chip">Free subs <b>${n(L.free)}</b></div>
+          <div class="chip" style="${L.revenue && Object.keys(L.revenue).length ? 'background:var(--okbg);color:var(--ok)' : ''}">Made <b>${noteMoney(L.revenue)}</b></div>
+          <div class="chip">New followers <b>${n(L.followers ?? null)}</b></div>
         </div>
         <div class="next">${nx ? `<span>Next up</span><b>${esc(nx.when)}</b><span>${esc(countdown(nx.iso))}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%">${esc(nx.first)}</span>` : '<span>Nothing queued. Approve a Note in the queue folder.</span>'}</div>
       </div></div>` : '<div class="eyebrow">Latest Note</div><p class="note">Your latest Note shows here after NoteDesk fetches your Note stats.</p>'}
@@ -552,7 +598,7 @@ document.getElementById('app').innerHTML = `
 
   <section class="mets" aria-label="Key numbers">
     ${met(ic.sub, '#ff5a1f', 'New subscribers', '7 days', delta('free', 7) == null ? '<span class="na">–</span>' : (delta('free', 7) > 0 ? '+' : '') + n(delta('free', 7)), delta('free', 30) == null ? startTag : tg('30 days', delta('free', 30)), hist.map(h => h.free), ['Free total', n(D.free)], ['Typed on', D.free_date ? new Date(D.free_date + 'T12:00').toLocaleDateString('en-US', {month: 'short', day: 'numeric'}) : (D.sample ? 'weekly' : '–')])}
-    ${met(ic.paid, '#16a34a', 'Paid members', 'Stripe', n(m.active), (m.new_7d != null ? tg('new 7 days', m.new_7d) || '<span class="tag">No new this week</span>' : '<span class="tag">Stripe not connected</span>') + (w.paid_notes ? `<span class="tag up">💰 ${w.paid_notes} from Notes</span>` : ''), hist.map(h => h.paid), ['From Notes, 7 days', n(w.paid_notes ?? null)], ['Lost, 7 days', n(m.lost_7d ?? null)])}
+    ${met(ic.paid, '#16a34a', 'Paid members', 'Stripe', n(m.active), (m.new_7d != null ? tg('new 7 days', m.new_7d) || '<span class="tag">No new this week</span>' : '<span class="tag">Stripe not connected</span>') + (w.paid_notes ? `<span class="tag up">💰 ${w.paid_notes} from Notes${w.revenue_notes && Object.keys(w.revenue_notes).length ? ', ' + noteMoney(w.revenue_notes) : ''}</span>` : ''), hist.map(h => h.paid), ['From Notes, 7 days', n(w.paid_notes ?? null)], ['Lost, 7 days', n(m.lost_7d ?? null)])}
     ${met(ic.cash, '#0ea5e9', 'Revenue', 'monthly', `<span style="font-size:${m.mrr && Object.keys(m.mrr).length > 1 ? 19 : 26}px">${money(m.mrr)}</span>`, '<span class="tag">Per currency, never added</span>', m.mrr && Object.keys(m.mrr).length ? '<ul class="mini">' + Object.entries(m.mrr).map(([c, v]) => `<li><span>${c}</span><b>${cur(v, c)}</b></li>`).join('') + '</ul>' : [], ['Added, 7 days', m.new_mrr_7d && Object.keys(m.new_mrr_7d).length ? '+' + money(m.new_mrr_7d) : (m.new_7d === 0 ? '0' : '–')], ['Lost, 7 days', m.lost_mrr_7d && Object.keys(m.lost_mrr_7d).length ? '−' + money(m.lost_mrr_7d) : (m.lost_7d === 0 ? '0' : '–')])}
     ${met(ic.talk, '#e1306c', 'New comments', '7 days', C ? n(C.new) : '<span class="na">–</span>', C ? (C.unanswered ? `<span class="tag" style="background:var(--badbg);color:var(--bad);font-weight:700">${C.unanswered} not answered</span>` : '<span class="tag up">All answered</span>') : '<span class="tag">Run hub/comments.py</span>', [], ['On Notes', C ? n(C.notes) : '–'], ['On posts', C ? n(C.posts) : '–'])}
     ${met(ic.dm, '#f59e0b', 'New DMs', '7 days', IB ? n(IB.new) : '<span class="na">–</span>', IB ? (IB.unanswered ? `<span class="tag" style="background:var(--badbg);color:var(--bad);font-weight:700">${IB.unanswered} not answered</span>` : '<span class="tag up">All answered</span>') : '<span class="tag">Not connected yet</span>', [], ['Updated', IB ? esc(IB.date) : '–'], ['Source', IB ? 'inbox.json' : 'Inbox tab, coming'])}
@@ -569,7 +615,7 @@ document.getElementById('app').innerHTML = `
   <div class="card" style="margin-bottom:14px" id="review"><h2>Review cards</h2>
     <p class="note" style="margin:-4px 0 12px">Each Note on day 1, 3 and 7, compared with your usual Note at the same age. Score = likes + 2 × restacks + 2 × replies. <b>Went viral</b> = 5× your usual score or impressions.</p>
     <div class="cards">${D.cards.map(c => `<div class="rc ${c.tone === 'viral' ? 'viral' : ''}"><span class="pill ${c.tone}">${c.tone === 'viral' ? '🔥 ' : ''}${esc(c.verdict)}</span><div class="t">${esc(c.first)}</div>
-      ${c.paid || c.free ? `<div class="nums" style="color:var(--ok);font-weight:700">💰 ${n(c.paid)} paid · ${n(c.free)} free subscriptions</div>` : ''}
+      ${c.paid || c.free ? `<div class="nums" style="color:var(--ok);font-weight:700">💰 ${c.revenue && Object.keys(c.revenue).length ? 'made ' + noteMoney(c.revenue) + ' · ' : ''}${n(c.paid)} paid · ${n(c.free)} free subscriptions</div>` : ''}
       <div class="nums">${c.label} · ${n(c.likes)} likes · ${n(c.restacks)} restacks · ${n(c.replies)} replies</div>
       ${c.views != null ? `<div class="nums">${n(c.views)} impressions${c.avg != null ? ' (your average ' + n(c.avg) + ')' : ''}${c.clicks ? ' · ' + n(c.clicks) + ' link clicks' : ''}</div>` : ''}
       <div class="nums">Score ${c.score}${c.usual != null ? ' vs usual ' + c.usual : ''}${c.url !== '#' ? ` · <a href="${esc(c.url)}" target="_blank" rel="noopener">open</a>` : ''}</div></div>`).join('') || '<p class="na">Cards appear one day after a Note posts.</p>'}</div></div>
@@ -640,8 +686,9 @@ def brief(d):
             lines.append(f"- {len(quiet) - 3} more Notes about usual or with no reactions yet.")
     cur = lambda o: ", ".join(f"{k} {v:,.0f}" for k, v in (o or {}).items()) or "none"
     lines += ["", "## Money this week",
-              f"- Paid subscribers Substack credits to a Note (Note stats): {num(w.get('paid_notes'))}; free: {num(w.get('free_notes'))}."]
-    lines += [f"  - \"{x['first']}\": {x['paid']} paid, {x['free']} free ({x['url']})" for x in w.get("converters") or []]
+              f"- Paid subscribers Substack credits to a Note (Note stats): {num(w.get('paid_notes'))}; free: {num(w.get('free_notes'))}; new followers: {num(w.get('followers_notes'))}.",
+              f"- Money Substack credits to Notes: {cur(w.get('revenue_notes'))} (per currency; 'SUBSTACK' = the currency your Substack reports in)."]
+    lines += [f"  - \"{x['first']}\": made {cur(x.get('revenue'))}, {x['paid']} paid, {x['free']} free ({x['url']})" for x in w.get("converters") or []]
     if m.get("new_7d") is not None:
         lines += [f"- New paid in Stripe: {m['new_7d']}, adding {cur(m.get('new_mrr_7d'))} a month. Joined on: {', '.join(m.get('new_days_7d') or []) or 'none'}.",
                   f"- Lost in Stripe: {num(m.get('lost_7d'))}, taking away {cur(m.get('lost_mrr_7d'))} a month.",
