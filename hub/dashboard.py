@@ -113,10 +113,16 @@ def viral(sc, usual, views, avg):
 
 
 def review_cards(notes, now):
+    """One card per Note on day 1, 3 and 7, with one of four verdicts: Went viral, Do more like this, About usual,
+    Rework or drop this angle. It compares the Note's score (likes + 2 x restacks + 2 x replies) with your usual Note
+    at the same age. While your usual score is 0 (few reactions yet), it compares impressions instead: Substack's own
+    average for the Note, or else your usual Note's impressions."""
     cards = []
     for days, label in CHECKPOINTS:
-        peers = [score(s) for n in notes.values() if (s := at_age(n, days))]
-        usual = statistics.median(peers) if len(peers) >= 5 else None
+        aged = [(n, s) for n in notes.values() if (s := at_age(n, days))]
+        usual = statistics.median([score(s) for _, s in aged]) if len(aged) >= 5 else None
+        imps = [summ(n).get("impressions") for n, _ in aged if summ(n).get("impressions") is not None]
+        usual_imp = statistics.median(imps) if len(imps) >= 5 else None
         for nid, n in notes.items():
             s = at_age(n, days)
             if not s or now - ts(s[0]) > timedelta(days=7):
@@ -124,24 +130,34 @@ def review_cards(notes, now):
             sc = score(s)
             sm = summ(n)
             views, clicks, avg = sm.get("impressions"), (sm.get("kinds") or {}).get("Link click"), sm.get("average")
-            if viral(sc, usual, views, avg):
+            base_imp = avg or usual_imp
+            if usual:                                   # reactions to compare
+                ratio, basis = sc / usual, "score"
+            elif views is not None and base_imp:        # few reactions yet: compare impressions
+                ratio, basis = views / base_imp, "impressions"
+                if max(views, base_imp) < 5:            # 1 vs 2 impressions is noise, not a verdict
+                    ratio = 1
+            elif usual == 0:                            # nothing to compare but zero
+                ratio, basis = (2 if sc else 1), "score"
+            else:
+                ratio, basis = None, None
+            if viral(sc, usual, views, avg) or (ratio is not None and ratio >= 5 and (sc >= 10 or (views or 0) >= 500)):
                 verdict, tone = "Went viral", "viral"
-            elif usual is None:
+            elif ratio is None:
                 verdict, tone = "Not enough Notes yet to compare", "neutral"
-            elif sc == 0 and usual == 0:
-                verdict, tone = "No reactions yet (same as usual)", "neutral"
-            elif sc >= max(2 * usual, 1):
+            elif ratio >= 2:
                 verdict, tone = "Do more like this", "good"
-            elif sc <= usual / 2:
+            elif ratio <= 0.5:
                 verdict, tone = "Rework or drop this angle", "bad"
             else:
                 verdict, tone = "About usual", "neutral"
             paid, free = conversions(n)
-            cards.append({"paid": paid, "free": free, "revenue": revenue(n), "clicks": clicks, "avg": avg, "label": label, "first": n["first"], "url": n["url"], "likes": s[1], "restacks": s[2],
+            cards.append({"paid": paid, "free": free, "revenue": revenue(n), "clicks": clicks, "avg": base_imp if basis == "impressions" else avg,
+                          "label": label, "first": n["first"], "url": n["url"], "likes": s[1], "restacks": s[2],
                           "replies": s[3], "score": sc, "usual": usual, "views": views, "verdict": verdict, "tone": tone,
-                          "when": s[0]})
+                          "basis": basis, "when": s[0]})
     tone_rank = {"viral": 0, "good": 1, "bad": 2, "neutral": 3}
-    return sorted(cards, key=lambda c: (tone_rank[c["tone"]], c["when"]), reverse=False)[:12]
+    return sorted(cards, key=lambda c: (tone_rank[c["tone"]], c["when"]))[:24]
 
 
 def queue_summary(cfg, tz=None):
@@ -447,7 +463,7 @@ const stale = D.free_date && !D.sample && (Date.now() - new Date(D.free_date)) /
 const noteMoney = o => !o || !Object.keys(o).length ? '<span class="na">–</span>' : Object.entries(o).map(([c, v]) => c === 'SUBSTACK' ? Number(v).toLocaleString() : cur(v, c)).join(' + ');
 const firstDay = day.findIndex(r => r.imp || r.notes);
 const chartDays = firstDay < 0 ? day : day.slice(Math.min(firstDay, Math.max(0, day.length - 7)));
-const quietCard = c => c.tone === 'neutral' && !c.score && !c.paid && !(c.revenue && Object.keys(c.revenue).length);
+const quietCard = c => D.cards.indexOf(c) >= 8;
 const pl = (v, one, many) => n(v) + ' ' + (Number(v) === 1 ? one : (many || one + 's'));
 const pct = (a, b) => b ? (100 * a / b).toFixed(1) + '%' : '–';
 const sum = (a, k) => a.reduce((t, x) => t + (x[k] || 0), 0);
@@ -618,13 +634,13 @@ document.getElementById('app').innerHTML = `
       ${Object.keys(w.kinds || {}).length ? '<p class="note">What they did: ' + Object.entries(w.kinds).map(([k, v]) => esc(k).toLowerCase() + ' ' + n(v)).join(' · ') + '</p>' : ''}</div>
   </div>
   <div class="card" style="margin-bottom:14px" id="review"><h2>Review cards</h2>
-    <p class="note" style="margin:-4px 0 12px">Each Note on day 1, 3 and 7, compared with your usual Note at the same age. Score = likes + 2 × restacks + 2 × replies. <b>Went viral</b> = 5× your usual score or impressions.</p>
+    <p class="note" style="margin:-4px 0 12px">Each Note on day 1, 3 and 7, compared with your usual Note at the same age. Score = likes + 2 × restacks + 2 × replies; while your usual score is 0, impressions are compared instead. <b>Went viral</b> = 5× usual · <b>Do more</b> = 2× · <b>Rework</b> = half or less.</p>
     <div class="cards">${D.cards.filter(c => !quietCard(c)).map(c => `<div class="rc ${c.tone === 'viral' ? 'viral' : ''}"><span class="pill ${c.tone}">${c.tone === 'viral' ? '🔥 ' : ''}${esc(c.verdict)}</span><div class="t">${esc(c.first)}</div>
       ${c.paid || c.free ? `<div class="nums" style="color:var(--ok);font-weight:700">💰 ${c.revenue && Object.keys(c.revenue).length ? 'made ' + noteMoney(c.revenue) + ' · ' : ''}${n(c.paid)} paid · ${n(c.free)} free subscriptions</div>` : ''}
       <div class="nums">${c.label} · ${pl(c.likes, 'like')} · ${pl(c.restacks, 'restack')} · ${pl(c.replies, 'reply', 'replies')}</div>
       ${c.views != null ? `<div class="nums">${pl(c.views, 'impression')}${c.avg ? ' (your average ' + n(c.avg) + ')' : ''}${c.clicks ? ' · ' + pl(c.clicks, 'link click') : ''}</div>` : ''}
-      <div class="nums">Score ${c.score}${c.usual != null ? ' vs usual ' + c.usual : ''}${c.url !== '#' ? ` · <a href="${esc(c.url)}" target="_blank" rel="noopener">open</a>` : ''}</div></div>`).join('') || (D.cards.length ? '' : '<p class="na">Cards appear one day after a Note posts.</p>')}</div>
-    ${D.cards.filter(quietCard).length ? `<details class="quiet"><summary>${D.cards.filter(quietCard).length} more ${D.cards.filter(quietCard).length === 1 ? 'Note' : 'Notes'} with no reactions yet</summary><ul class="list" style="margin-top:8px">${D.cards.filter(quietCard).map(c => `<li><time>${esc(c.label)}</time><span>${c.url !== '#' ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.first)}</a>` : esc(c.first)}</span></li>`).join('')}</ul></details>` : ''}</div>
+      <div class="nums">${c.basis === 'impressions' ? `Compared on impressions: ${n(c.views)} vs usual ${n(Math.round(c.avg))}` : `Score ${c.score}${c.usual != null ? ' vs usual ' + c.usual : ''}`}${c.url !== '#' ? ` · <a href="${esc(c.url)}" target="_blank" rel="noopener">open</a>` : ''}</div></div>`).join('') || (D.cards.length ? '' : '<p class="na">Cards appear one day after a Note posts.</p>')}</div>
+    ${D.cards.filter(quietCard).length ? `<details class="quiet"><summary>${D.cards.filter(quietCard).length} more ${D.cards.filter(quietCard).length === 1 ? 'card' : 'cards'}</summary><ul class="list" style="margin-top:8px">${D.cards.filter(quietCard).map(c => `<li><time>${esc(c.label)}</time><span class="pill ${c.tone}" style="flex:none">${esc(c.verdict)}</span><span>${c.url !== '#' ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.first)}</a>` : esc(c.first)}</span></li>`).join('')}</ul></details>` : ''}</div>
   <div class="two" id="talk">
     <div class="card"><h2>Comments waiting for you</h2>
       <p class="note" style="margin-top:0">${C ? `${n(C.new)} new in ${C.days} days · ${n(C.unanswered)} not answered${C.errors && C.errors.length ? ' · could not read ' + esc(C.errors.join('; ')) : ''}` : 'Run python3 hub/comments.py (the queue server does it every hour).'}</p>
