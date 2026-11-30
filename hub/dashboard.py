@@ -11,6 +11,7 @@ Half or less: "Rework or drop". Views are added when Substack shows them.
 import json, statistics, sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).parent))
 import funnel
@@ -78,20 +79,62 @@ def review_cards(notes, now):
     return sorted(cards, key=lambda c: (tone_rank[c["tone"]], c["when"]), reverse=False)[:12]
 
 
-def queue_summary(cfg):
+def queue_summary(cfg, tz=None):
     from note_format import parse  # same parser as the queue
     q = ROOT / cfg.get("queue_dir", "queue")
-    up, sched = [], 0
+    up, sched, upcoming = [], 0, []
+    now = datetime.now(timezone.utc)
     for p in sorted(q.glob("*.md")):
         got = parse(p)
         if not got:
             continue
         head, body = got
+        first = body.strip().split("\n")[0].replace("**", "")[:90]
         if head.get("status") == "approved":
-            up.append({"when": head.get("when"), "first": body.strip().split("\n")[0].replace("**", "")[:90]})
+            up.append({"when": head.get("when"), "first": first})
         elif head.get("status") == "scheduled":
             sched += 1
-    return {"approved": up[:6], "approved_count": len(up), "scheduled": sched}
+        if head.get("status") in ("approved", "scheduled") and head.get("when") and tz:
+            try:
+                at = datetime.strptime(head["when"], "%Y-%m-%d %H:%M").replace(tzinfo=tz)
+            except ValueError:
+                continue
+            if at >= now:
+                upcoming.append({"when": head["when"], "first": first, "status": head["status"], "iso": at.isoformat()})
+    nxt = min(upcoming, key=lambda x: x["iso"]) if upcoming else None
+    return {"approved": up[:6], "approved_count": len(up), "scheduled": sched, "next": nxt}
+
+
+def daily_series(notes, now, tz, days=30):
+    """One row per day for the last `days` days: Notes posted that day and what they got so far."""
+    today = now.astimezone(tz).date()
+    rows = {today - timedelta(days=i): {"notes": 0, "imp": 0, "clicks": 0, "eng": 0,
+                                         "s": {"Feed": 0, "Notes": 0, "Profile page": 0, "Search": 0, "Other": 0}}
+            for i in range(days)}
+    for n in notes.values():
+        d = ts(n["date"]).astimezone(tz).date()
+        if d not in rows:
+            continue
+        r, sm = rows[d], summ(n)
+        last = n["snapshots"][-1] if n["snapshots"] else [None, 0, 0, 0]
+        r["notes"] += 1
+        r["eng"] += last[1] + last[2] + last[3]
+        r["imp"] += sm.get("impressions") or 0
+        r["clicks"] += (sm.get("kinds") or {}).get("Link click") or 0
+        for k, v in (sm.get("surfaces") or {}).items():
+            r["s"][k if k in r["s"] else "Other"] += v or 0
+    return [{"d": d.isoformat(), **rows[d]} for d in sorted(rows)]
+
+
+def latest_note(notes, now, tz):
+    posted = [n for n in notes.values() if ts(n["date"]) <= now]
+    if not posted:
+        return None
+    n = max(posted, key=lambda x: ts(x["date"]))
+    sm, last = summ(n), (n["snapshots"][-1] if n["snapshots"] else [None, 0, 0, 0])
+    return {"first": n["first"], "url": n["url"], "when": ts(n["date"]).astimezone(tz).strftime("%b %-d, %H:%M"),
+            "iso": ts(n["date"]).isoformat(), "num": len(posted), "likes": last[1], "restacks": last[2], "replies": last[3],
+            "imp": sm.get("impressions"), "avg": sm.get("average"), "clicks": (sm.get("kinds") or {}).get("Link click")}
 
 
 def remember_subscribers(free, paid):
@@ -105,6 +148,7 @@ def remember_subscribers(free, paid):
 
 def real_data():
     cfg = funnel.load(ROOT / "config.json", {})
+    tz = ZoneInfo(cfg.get("timezone") or "America/New_York")
     f = funnel.real_data()
     db = load_notes()
     notes, now = db.get("notes", {}), datetime.now(timezone.utc)
@@ -120,7 +164,8 @@ def real_data():
                      "replies": sum(last(n)[3] for n in week), "views": sum(views) if views else None,
                      "clicks": add_up(week, "kinds").get("Link click") if views else None,
                      "kinds": add_up(week, "kinds"), "surfaces": add_up(week, "surfaces"), "audience": add_up(week, "audience")},
-            "cards": review_cards(notes, now), "queue": queue_summary(cfg)}
+            "cards": review_cards(notes, now), "queue": queue_summary(cfg, tz),
+            "tz": str(tz), "daily": daily_series(notes, now, tz), "latest": latest_note(notes, now, tz)}
 
 
 def sample_data():
@@ -140,30 +185,115 @@ def sample_data():
                       card("Day 7", "WHY I STOPPED POSTING THREADS.", 3, 0, 0, 260, "Rework or drop this angle", "bad")],
             "queue": {"approved": [{"when": "2031-01-05 09:00", "first": "YOUR FIRST LINE DECIDES WHETHER ANYONE READS THE SECOND."},
                                    {"when": "2031-01-05 13:00", "first": "LONG PROMPTS GO IN A CODE BLOCK."}],
-                      "approved_count": 2, "scheduled": 14}}
+                      "approved_count": 2, "scheduled": 14,
+                      "next": {"when": "2031-01-05 09:00", "first": "YOUR FIRST LINE DECIDES WHETHER ANYONE READS THE SECOND.",
+                               "status": "approved", "iso": None}},
+            "tz": "America/New_York", "daily": sample_daily(),
+            "latest": {"first": "THE PROMPT I USE BEFORE EVERY DRAFT.", "url": "#", "when": "Jan 4, 13:00", "iso": None, "num": 214,
+                       "likes": 15, "restacks": 1, "replies": 2, "imp": 900, "avg": 880, "clicks": 14}}
+
+
+def sample_daily():
+    """Made-up daily rows for the sample page: a slow climb with a few spikes."""
+    out = []
+    for i in range(30):
+        base = 300 + 22 * i + (900 if i in (17, 24, 27) else 0) + (i * 37 % 140)
+        s = {"Feed": int(base * .5), "Notes": int(base * .22), "Profile page": int(base * .13), "Search": int(base * .06),
+             "Other": int(base * .09)}
+        out.append({"d": (date(2030, 12, 6) + timedelta(days=i)).isoformat(), "notes": 2 + (i > 9) + (i > 19), "imp": sum(s.values()),
+                    "clicks": base // 70, "eng": base // 25, "s": s})
+    return out
 
 
 PAGE = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>__TITLE__</title>
 <style>
-:root{--bg:#f4f5f7;--card:#fff;--line:#e4e6eb;--fg:#15171c;--muted:#666c78;--soft:#f1f2f5;--accent:#ff5a1f;--ok:#15803d;--okbg:#e7f6ec;--bad:#b42318;--badbg:#fdecea;--warnbg:#fff4d6;--warn:#7a4b00}
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e1013;--card:#171a1f;--line:#272b33;--fg:#eceef2;--muted:#9aa0ab;--soft:#1e2229;--ok:#4ade80;--okbg:#10291b;--bad:#f87171;--badbg:#2e1414;--warnbg:#2e240f;--warn:#f5cf7a;color-scheme:dark}}
-:root[data-theme="dark"]{--bg:#0e1013;--card:#171a1f;--line:#272b33;--fg:#eceef2;--muted:#9aa0ab;--soft:#1e2229;--ok:#4ade80;--okbg:#10291b;--bad:#f87171;--badbg:#2e1414;--warnbg:#2e240f;--warn:#f5cf7a;color-scheme:dark}
+:root{--bg:#eef1f6;--bg2:#f7f3f6;--card:#fff;--line:#e6e8ee;--fg:#14161b;--muted:#6b7280;--faint:#9aa1ad;--soft:#f2f4f7;--accent:#ff5a1f;--accentbg:#fff1ea;
+  --ok:#16a34a;--okbg:#e8f7ee;--bad:#dc2626;--badbg:#fdecec;--warnbg:#fff4d6;--warn:#7a4b00;--shadow:0 1px 2px rgba(16,24,40,.04),0 8px 24px rgba(16,24,40,.06);
+  --c1:#3b82f6;--c2:#ef4444;--c3:#f59e0b;--c4:#8b5cf6;--c5:#cbd2dc;--tab:#fff}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0d0f13;--bg2:#120f14;--card:#171a20;--line:#262a33;--fg:#eceef2;--muted:#9aa0ab;--faint:#6f7682;--soft:#1f232b;--accentbg:#2c1a10;
+  --ok:#4ade80;--okbg:#10291b;--bad:#f87171;--badbg:#2e1414;--warnbg:#2e240f;--warn:#f5cf7a;--shadow:0 1px 2px rgba(0,0,0,.3);--c5:#3a404b;--tab:#262a33;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0d0f13;--bg2:#120f14;--card:#171a20;--line:#262a33;--fg:#eceef2;--muted:#9aa0ab;--faint:#6f7682;--soft:#1f232b;--accentbg:#2c1a10;
+  --ok:#4ade80;--okbg:#10291b;--bad:#f87171;--badbg:#2e1414;--warnbg:#2e240f;--warn:#f5cf7a;--shadow:0 1px 2px rgba(0,0,0,.3);--c5:#3a404b;--tab:#262a33;color-scheme:dark}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,system-ui,sans-serif}
-.wrap{max-width:1120px;margin:0 auto;padding-block:20px 48px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
-h1{font-size:24px;margin:0;letter-spacing:-.02em} h2{font-size:16px;margin:0 0 10px}
-.sub{color:var(--muted);margin:4px 0 16px}
-.banner{background:var(--warnbg);color:var(--warn);border-radius:10px;padding:10px 14px;margin-bottom:14px;font-weight:600}
-.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));margin-bottom:14px}
-.two{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));margin-bottom:14px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;min-width:0}
+body{margin:0;background:linear-gradient(135deg,var(--bg) 0%,var(--bg2) 100%) fixed;background-color:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,system-ui,"Segoe UI",sans-serif}
+.wrap{max-width:1280px;margin:0 auto;padding-block:14px 48px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+h2{font-size:16px;margin:0 0 10px;letter-spacing:-.01em}
+a{color:inherit}
+.num{font-variant-numeric:tabular-nums}
+.banner{background:var(--warnbg);color:var(--warn);border-radius:12px;padding:10px 14px;margin-bottom:12px;font-weight:600}
+/* top bar */
+.top{display:flex;align-items:center;gap:12px 14px;flex-wrap:wrap;margin-bottom:14px}
+.brand{display:flex;align-items:baseline;gap:8px}
+.brand b{font-size:20px;letter-spacing:-.02em}.brand b i{font-style:normal;color:var(--accent)}
+.brand span{color:var(--faint);font-size:12px}
+.tabs{display:flex;gap:2px;background:var(--soft);border-radius:10px;padding:3px}
+.tabs a{text-decoration:none;font-size:13px;padding:4px 12px;border-radius:8px;color:var(--muted)}
+.tabs a.on{background:var(--tab);color:var(--fg);font-weight:700;box-shadow:var(--shadow)}
+.pills{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto}
+.st{font-size:12px;background:var(--card);border:1px solid var(--line);border-radius:999px;padding:3px 10px;color:var(--muted);white-space:nowrap}
+.st::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ok);margin-right:6px;vertical-align:1px}
+.st.warn::before{background:#f59e0b}.st.off::before{background:var(--faint)}
+.clock{display:flex;align-items:baseline;gap:8px}.clock small{color:var(--faint);font-size:12px}.clock b{font-size:26px;font-weight:600;letter-spacing:-.02em}
+/* panels */
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px;min-width:0;box-shadow:var(--shadow)}
+.hero{display:grid;gap:14px;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr) minmax(0,.95fr);margin-bottom:14px}
+@media (max-width:1060px){.hero{grid-template-columns:repeat(2,minmax(0,1fr))}.hero>.ins{grid-column:1/-1}}
+@media (max-width:720px){.hero{grid-template-columns:minmax(0,1fr)}.pills{margin-left:0}.latest .cover{min-height:180px;transform:none}}
 .k{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;font-weight:700}
-.v{font-size:28px;font-weight:800;letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin-top:4px}
-.v small{font-size:13px;color:var(--muted);font-weight:500}
 .note{color:var(--muted);font-size:12.5px;margin-top:6px}
-.na{color:var(--muted)}
+.na{color:var(--faint)}
+/* latest Note */
+.latest{display:grid;grid-template-columns:200px minmax(0,1fr);gap:18px}.latest>div{min-width:0}
+@media (max-width:560px){.latest{grid-template-columns:1fr}}
+.cover{position:relative;border-radius:14px;background:linear-gradient(160deg,#fff7ef,#ffe1cf);color:#1a1a1a;padding:34px 16px 16px;min-height:300px;transform:rotate(-2deg);box-shadow:0 10px 24px rgba(255,90,31,.18);overflow:hidden}
+.cover .no{position:absolute;top:10px;left:-4px;background:var(--accent);color:#fff;font-size:11px;font-weight:800;padding:3px 10px 3px 12px;border-radius:0 8px 8px 0}
+.cover .hd{font-weight:900;font-size:19px;line-height:1.15;letter-spacing:-.02em;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:6;-webkit-box-orient:vertical;overflow:hidden}
+.cover .hd mark{background:#c8f25a;color:inherit;padding:0 2px}
+.cover .by{position:absolute;bottom:12px;left:16px;right:16px;font-size:11px;color:#6b4a3a;display:flex;justify-content:space-between}
+.cover .live{position:absolute;bottom:34px;left:12px;background:#fff;border-radius:999px;font-size:11px;font-weight:700;padding:2px 9px;color:#14161b;box-shadow:0 2px 6px rgba(0,0,0,.1)}
+.cover .live::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:#16a34a;margin-right:5px;vertical-align:1px}
+.eyebrow{color:var(--accent);font-size:12px;font-weight:700}
+.title{font-size:21px;font-weight:800;line-height:1.25;letter-spacing:-.02em;margin:4px 0 6px;overflow-wrap:anywhere}
+.when{display:inline-block;background:var(--soft);border-radius:8px;padding:3px 9px;font-size:12.5px;color:var(--muted);margin-bottom:12px}
+.chips{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.chip{display:flex;justify-content:space-between;align-items:center;background:var(--soft);border-radius:10px;padding:7px 10px;font-size:13px}
+.chip b{font-variant-numeric:tabular-nums}.chip .up{color:var(--ok);font-weight:700}
+.next{border-top:1px dashed var(--line);padding-top:10px;font-size:12.5px;color:var(--muted);display:flex;gap:8px;flex-wrap:wrap}
+.next b{color:var(--fg)}
+/* readers */
+.big{font-size:44px;font-weight:800;letter-spacing:-.03em;line-height:1.05;font-variant-numeric:tabular-nums;margin:6px 0 8px}
+.tags{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.tag{font-size:12px;background:var(--soft);border-radius:7px;padding:2px 8px;color:var(--muted);font-variant-numeric:tabular-nums}
+.tag.up{background:var(--okbg);color:var(--ok);font-weight:600}
+.legend{display:flex;gap:10px;flex-wrap:wrap;font-size:11.5px;color:var(--muted)}
+.legend i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px;vertical-align:0}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+svg text{fill:var(--faint);font-size:10px}
+/* insights */
+.ins ul{list-style:none;margin:8px 0 0;padding:0;display:flex;flex-direction:column;gap:8px}
+.ins li{background:var(--soft);border-radius:12px;padding:7px 10px;display:grid;grid-template-columns:auto 1fr;gap:9px;font-size:12.5px;line-height:1.42;border:1.5px solid transparent}
+.ins li.hot{border-color:var(--bad);background:var(--badbg)}
+.ins li span{font-size:11px;font-weight:800;color:var(--ok);background:var(--okbg);border-radius:6px;padding:1px 6px;align-self:start;white-space:nowrap}
+.ins li.hot span{color:var(--bad);background:var(--card)}
+.ins li b{font-variant-numeric:tabular-nums}
+/* metric cards */
+.mets{display:grid;gap:12px;grid-template-columns:repeat(6,minmax(0,1fr));margin-bottom:14px}
+@media (max-width:1100px){.mets{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:620px){.mets{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.met{padding:14px 14px 12px;display:flex;flex-direction:column;position:relative;overflow:hidden}
+.met::before{content:"";position:absolute;inset:0 0 auto 0;height:70px;background:linear-gradient(180deg,var(--tint),transparent);opacity:.5;pointer-events:none}
+.met .h{display:flex;align-items:center;gap:8px;position:relative}
+.met .h svg{flex:none}
+.met .h b{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}.met .h small{margin-left:auto;color:var(--faint);font-size:11px;white-space:nowrap}
+.mini{list-style:none;margin:10px 0 6px;padding:0;font-size:12.5px;display:flex;flex-direction:column;gap:4px}.mini li{display:flex;justify-content:space-between;background:var(--soft);border-radius:8px;padding:4px 8px;font-variant-numeric:tabular-nums}
+.met .v{font-size:26px;font-weight:800;letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin:8px 0 6px;position:relative;line-height:1.15;overflow-wrap:anywhere}
+.met .sp{margin:6px -14px 4px;height:64px}
+.met .f{display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:11px;color:var(--faint);border-top:1px solid var(--line);padding-top:8px;margin-top:auto}
+.met .f b{display:block;color:var(--fg);font-size:13px;font-variant-numeric:tabular-nums}
+/* lower sections */
+.two{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));margin-bottom:14px}
 .rc{border:1px solid var(--line);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:6px;min-width:0}
 .rc .t{font-weight:600;font-size:13px;overflow-wrap:anywhere}
 .rc .nums{font-size:12.5px;color:var(--muted);font-variant-numeric:tabular-nums}
@@ -178,8 +308,7 @@ h1{font-size:24px;margin:0;letter-spacing:-.02em} h2{font-size:16px;margin:0 0 1
 .tbl th,.tbl td{padding:8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
 .tbl th:first-child,.tbl td:first-child{text-align:left} .tbl th{font-size:12px;color:var(--muted);font-weight:600}
 .scroll{overflow-x:auto}
-svg text{fill:var(--muted);font-size:11px}
-a{color:inherit}
+.foot{color:var(--faint);font-size:12px;text-align:center;margin-top:18px}
 </style></head><body><div class="wrap" id="app"></div>
 <script id="data" type="application/json">__DATA__</script>
 <script>
@@ -187,62 +316,191 @@ const D = JSON.parse(document.getElementById('data').textContent);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const n = v => v === null || v === undefined ? '<span class="na">–</span>' : Number(v).toLocaleString();
 const cur = (v, c) => new Intl.NumberFormat(undefined, {style: 'currency', currency: c, maximumFractionDigits: 0}).format(v);
-const money = o => !o ? '<span class="na">–</span>' : Object.entries(o).map(([c, v]) => cur(v, c)).join('<span class="na"> + </span>');
-const m = D.money, w = D.week, q = D.queue;
+const money = o => !o || !Object.keys(o).length ? '<span class="na">–</span>' : Object.entries(o).map(([c, v]) => cur(v, c)).join('<span class="na"> + </span>');
+const m = D.money || {}, w = D.week, q = D.queue, day = D.daily || [], L = D.latest;
 const stale = D.free_date && !D.sample && (Date.now() - new Date(D.free_date)) / 864e5 > 7;
-function bars(o, hint) {
-  const e = Object.entries(o || {}), max = Math.max(1, ...e.map(x => x[1]));
-  if (!e.length) return '<p class="note">Appears after NoteDesk fetches your Note stats.</p>';
-  return `<p class="note" style="margin:-4px 0 10px">${hint}</p>` + e.map(([k, v]) => `<div style="display:grid;grid-template-columns:110px 1fr 56px;gap:8px;align-items:center;font-size:13px;margin:5px 0">
-    <span>${esc(k)}</span><span style="background:var(--soft);border-radius:4px;height:10px;overflow:hidden"><i style="display:block;height:100%;width:${(100 * v / max).toFixed(1)}%;background:var(--accent)"></i></span>
-    <span style="text-align:right;font-variant-numeric:tabular-nums">${n(v)}</span></div>`).join('');
+const pct = (a, b) => b ? (100 * a / b).toFixed(1) + '%' : '–';
+const sum = (a, k) => a.reduce((t, x) => t + (x[k] || 0), 0);
+const COLORS = {'Feed': 'var(--c1)', 'Notes': 'var(--c2)', 'Profile page': 'var(--c3)', 'Search': 'var(--c4)', 'Other': 'var(--c5)'};
+
+// --- small icons (simple shapes, no brand marks) ---
+const ic = {
+  sub: c => `<svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect width="22" height="22" rx="6" fill="${c}"/><path d="M6 6.5h10M6 9.5h10M6 12.5h10v4l-5-2.5-5 2.5z" stroke="#fff" stroke-width="1.6" fill="none" stroke-linejoin="round"/></svg>`,
+  paid: c => `<svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect width="22" height="22" rx="6" fill="${c}"/><path d="M11 5l1.8 3.8 4.2.5-3.1 2.9.8 4.1L11 14.3 7.3 16.3l.8-4.1L5 9.3l4.2-.5z" fill="#fff"/></svg>`,
+  cash: c => `<svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect width="22" height="22" rx="6" fill="${c}"/><rect x="4.5" y="7" width="13" height="8" rx="1.5" stroke="#fff" stroke-width="1.6" fill="none"/><circle cx="11" cy="11" r="1.8" fill="#fff"/></svg>`,
+  note: c => `<svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect width="22" height="22" rx="6" fill="${c}"/><path d="M6.5 6h9v7l-3 3h-6z" stroke="#fff" stroke-width="1.6" fill="none" stroke-linejoin="round"/><path d="M8.5 9h5M8.5 11.5h3" stroke="#fff" stroke-width="1.6"/></svg>`,
+  eye: c => `<svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect width="22" height="22" rx="6" fill="${c}"/><path d="M4.5 11s2.4-4.2 6.5-4.2 6.5 4.2 6.5 4.2-2.4 4.2-6.5 4.2S4.5 11 4.5 11z" stroke="#fff" stroke-width="1.6" fill="none"/><circle cx="11" cy="11" r="1.9" fill="#fff"/></svg>`,
+  click: c => `<svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect width="22" height="22" rx="6" fill="${c}"/><path d="M8 6l7.5 5.2-3.3.8 1.9 3.6-1.5.8-1.9-3.6L8 15z" fill="#fff"/></svg>`,
+};
+
+// --- charts ---
+function spark(vals, color) {
+  const v = vals.filter(x => x != null);
+  if (v.length < 2) return '<div class="note" style="margin:18px 14px 0">The line starts after two readings.</div>';
+  const W = 200, H = 64, lo = Math.min(...v), hi = Math.max(...v);
+  const x = i => i * W / (v.length - 1), y = a => H - 6 - (hi === lo ? .35 : (a - lo) / (hi - lo)) * (H - 14);
+  const line = v.map((a, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(a).toFixed(1)).join(' ');
+  const id = 'g' + Math.random().toString(36).slice(2, 8);
+  return `<svg class="sp" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" width="100%" aria-hidden="true">
+    <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity=".28"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>
+    <path d="${line} L${W} ${H} L0 ${H}Z" fill="url(#${id})"/><path d="${line}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`;
 }
-function chart(h) {
-  const pts = h.filter(x => x.free != null);
-  if (pts.length < 2) return '<p class="note">The line appears after two weekly entries of free subscribers.</p>';
-  const W = 520, H = 120, P = 28, lo = Math.min(...pts.map(x => x.free)), hi = Math.max(...pts.map(x => x.free));
-  const x = i => P + i * (W - 2 * P) / (pts.length - 1), y = v => H - 18 - (hi === lo ? 0.5 : (v - lo) / (hi - lo)) * (H - 36);
-  const d = pts.map((p, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(p.free).toFixed(1)).join(' ');
-  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Free subscribers over time"><path d="${d}" fill="none" stroke="var(--accent)" stroke-width="2.5"/>
-    <circle cx="${x(pts.length - 1)}" cy="${y(pts[pts.length - 1].free)}" r="4" fill="var(--accent)"/>
-    <text x="${P}" y="${H - 2}">${pts[0].d}</text><text x="${W - P}" y="${H - 2}" text-anchor="end">${pts[pts.length - 1].d}</text>
-    <text x="4" y="${y(hi) + 4}">${hi.toLocaleString()}</text><text x="4" y="${y(lo) - 6}">${lo.toLocaleString()}</text></svg>`;
+function stacked(rows) {
+  if (!sum(rows, 'imp')) return '<p class="note">Bars appear once NoteDesk has fetched impressions for your Notes.</p>';
+  const W = 520, H = 230, P = 40, bw = (W - P) / rows.length, max = Math.max(1, ...rows.map(r => r.imp));
+  const nice = Math.pow(10, Math.floor(Math.log10(max))), top = Math.ceil(max / nice) * nice;
+  const y = v => H - 18 - v / top * (H - 30);
+  let g = [0, .5, 1].map(f => `<line x1="${P}" x2="${W}" y1="${y(top * f)}" y2="${y(top * f)}" stroke="var(--line)" stroke-dasharray="${f ? '3 3' : ''}"/><text x="${P - 4}" y="${y(top * f) + 3}" text-anchor="end">${(top * f).toLocaleString()}</text>`).join('');
+  rows.forEach((r, i) => {
+    let acc = 0;
+    Object.keys(COLORS).forEach(k => {
+      const v = (r.s || {})[k] || 0; if (!v) return;
+      const y0 = y(acc), y1 = y(acc + v); acc += v;
+      g += `<rect x="${(P + i * bw + bw * .18).toFixed(1)}" y="${y1.toFixed(1)}" width="${(bw * .64).toFixed(1)}" height="${Math.max(.8, y0 - y1).toFixed(1)}" rx="1.5" fill="${COLORS[k]}"><title>${r.d} · ${k}: ${v.toLocaleString()}</title></rect>`;
+    });
+  });
+  const lab = i => `<text x="${(P + i * bw + bw / 2).toFixed(1)}" y="${H - 3}" text-anchor="middle">${rows[i].d.slice(5)}</text>`;
+  g += [0, Math.floor(rows.length / 3), Math.floor(2 * rows.length / 3), rows.length - 1].map(lab).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Impressions per day by place, last ${rows.length} days">${g}</svg>`;
 }
+
+// --- derived numbers (all from the data above, nothing made up) ---
+const hist = D.history || [];
+function delta(key, days) {
+  const pts = hist.filter(h => h[key] != null); if (pts.length < 2) return null;
+  const last = pts[pts.length - 1], cut = new Date(last.d) - days * 864e5;
+  const base = [...pts].reverse().find(h => new Date(h.d) <= cut);
+  return base ? last[key] - base[key] : null;
+}
+const readers = D.free != null ? D.free + (m.active || 0) : null;
+const d7 = day.slice(-7), d7imp = sum(d7, 'imp'), d7clk = sum(d7, 'clicks');
+const surf = w.surfaces || {}, aud = w.audience || {};
+const totS = Object.values(surf).reduce((a, b) => a + b, 0), totA = Object.values(aud).reduce((a, b) => a + b, 0);
+const pull = (surf['Profile page'] || 0) + (surf['Search'] || 0), push = (surf['Feed'] || 0) + (surf['Notes'] || 0);
+const bestDay = d7.reduce((b, r) => r.imp > (b ? b.imp : -1) ? r : b, null);
+
+const insights = [];
+if (totS) insights.push(push >= pull
+  ? ['Reach', `<b>${pct(push, totS)}</b> of this week's impressions came from Feed and Notes: Substack is showing you to new readers.`]
+  : ['Reach', `<b>${pct(pull, totS)}</b> of this week's impressions came from your profile and search: people already looking for you. Feed and Notes brought <b>${pct(push, totS)}</b>.`]);
+if (totA) insights.push(['Audience', `<b>${n(aud['Unconnected'] || 0)}</b> of <b>${n(totA)}</b> people who saw your Notes don't follow or subscribe yet.`]);
+if (bestDay && bestDay.imp) insights.push(['Best day', `<b>${bestDay.d.slice(5)}</b> had the most impressions this week: <b>${n(bestDay.imp)}</b> from ${n(bestDay.notes)} Notes.`]);
+if (w.notes && !w.views) insights.push(['Notes', `<b>${n(w.notes)}</b> Notes in 7 days got <b>${n(w.likes)}</b> ${w.likes === 1 ? 'like' : 'likes'}, <b>${n(w.restacks)}</b> ${w.restacks === 1 ? 'restack' : 'restacks'} and <b>${n(w.replies)}</b> ${w.replies === 1 ? 'reply' : 'replies'}.`]);
+if (m.active != null) insights.push(['Money', `<b>${n(m.active)}</b> paying${m.cancelling ? `, <b>${m.cancelling}</b> cancelling at renewal` : ''}${m.past_due ? `, <b>${m.past_due}</b> failed payment` : ''}.`]);
+if (w.views) insights.push(['Clicks', `<b>${n(w.clicks || 0)}</b> link clicks from <b>${n(w.views)}</b> impressions (<b>${pct(w.clicks || 0, w.views)}</b>). Clicks are the step before a sign-up.`, 'hot']);
+
+const statsAge = D.stats_at && !D.sample ? (Date.now() - new Date(D.stats_at.replace(' ', 'T') + (D.stats_at.includes('+') || D.stats_at.endsWith('Z') ? '' : 'Z'))) / 36e5 : 0;
+const ago = h => h < 1 ? 'just now' : h < 24 ? Math.round(h) + 'h ago' : Math.round(h / 24) + 'd ago';
+const nx = q.next;
+function countdown(iso) {
+  if (!iso) return '';
+  const s = (new Date(iso) - Date.now()) / 1000; if (s <= 0) return 'due now';
+  const dd = Math.floor(s / 86400), hh = Math.floor(s % 86400 / 3600), mm = Math.floor(s % 3600 / 60);
+  return 'in ' + (dd ? dd + 'd ' : '') + hh + 'h ' + String(mm).padStart(2, '0') + 'm';
+}
+const hook = t => { const e = esc(t), words = e.split(' '); if (words.length < 4) return e; const k = Math.min(words.length - 1, 3);
+  return words.slice(0, k).join(' ') + ' <mark>' + words[k] + '</mark> ' + words.slice(k + 1).join(' '); };
+
+function met(icon, color, label, unit, value, tags, series, f1, f2) {
+  return `<div class="card met" style="--tint:${color}"><div class="h">${icon(color)}<b>${label}</b><small>${unit}</small></div>
+    <div class="v">${value}</div><div class="tags" style="margin:0">${tags}</div>${typeof series === 'string' ? series : spark(series, color)}
+    <div class="f"><div>${f1[0]}<b>${f1[1]}</b></div><div>${f2[0]}<b>${f2[1]}</b></div></div></div>`;
+}
+const tg = (label, v) => v == null ? '' : `<span class="tag ${v > 0 ? 'up' : ''}">${label} ${v > 0 ? '+' : ''}${Number(v).toLocaleString()}</span>`;
+const startTag = '<span class="tag">Tracking starts today</span>';
+
 document.getElementById('app').innerHTML = `
   ${D.sample ? '<div class="banner">Sample data. These are made-up numbers to show what NoteDesk tracks. They are not anyone\'s real results.</div>' : ''}
   ${D.error ? `<div class="banner">${esc(D.error)}</div>` : ''}
   ${stale ? `<div class="banner">Free subscribers were last typed in on ${esc(D.free_date)}. Update data/growth_sources.json from Substack.</div>` : ''}
-  <h1>NoteDesk</h1>
-  <p class="sub">@${esc(D.handle)}${D.sample ? '' : ` · numbers ${esc(D.asof)} · Note stats ${esc((D.stats_at || 'not collected yet').replace('T', ' ').slice(0, 16))} UTC`}</p>
-  <div class="grid">
-    <div class="card"><div class="k">Free subscribers</div><div class="v">${n(D.free)}</div><div class="note">${D.sample ? 'Typed weekly from Substack' : 'Typed from Substack' + (D.free_date ? ' on ' + esc(D.free_date) : '')}</div></div>
-    <div class="card"><div class="k">Paid members</div><div class="v">${n(m.active)}</div><div class="note">From Stripe${m.cancelling ? ' · ' + m.cancelling + ' cancelling at renewal' : ''}${m.past_due ? ' · ' + m.past_due + ' payment failed' : ''}. Comps aren't in Stripe.</div></div>
-    <div class="card"><div class="k">Monthly revenue</div><div class="v" style="font-size:${m.mrr && Object.keys(m.mrr).length > 1 ? 21 : 28}px">${money(m.mrr)}</div><div class="note">Before fees, per currency</div></div>
-    <div class="card"><div class="k">Notes, last 7 days</div><div class="v">${n(w.notes)}</div><div class="note">${n(w.likes)} likes · ${n(w.restacks)} restacks · ${n(w.replies)} replies</div></div>
-    <div class="card"><div class="k">Impressions, last 7 days</div><div class="v">${n(w.views)}</div><div class="note">${w.views == null ? 'Open NoteDesk on a Substack tab to fetch them from Substack\'s Note stats.' : 'Times your Notes were shown on screen'}</div></div>
-    <div class="card"><div class="k">Link clicks, last 7 days</div><div class="v">${n(w.clicks)}</div><div class="note">${w.views == null ? '–' : 'Clicks on links in your Notes: the step before a sign-up'}</div></div>
-  </div>
-  <div class="two">
-    <div class="card"><h2>Free subscribers over time</h2>${chart(D.history)}</div>
-    <div class="card"><h2>Queue</h2><p class="note" style="margin-top:0">${q.approved_count} approved and waiting · ${q.scheduled} scheduled</p>
-      <ul class="list">${q.approved.map(a => `<li><time>${esc(a.when)}</time><span>${esc(a.first)}</span></li>`).join('') || '<li class="na">Nothing waiting. Approve Notes in the queue folder.</li>'}</ul></div>
-  </div>
-  <div class="two">
+  <header class="top">
+    <div class="brand"><b>Note<i>Desk</i></b><span>Substack Notes</span></div>
+    <nav class="tabs" aria-label="Sections"><a class="on" href="#overview">Overview</a><a href="#reach">Reach</a><a href="#review">Review</a><a href="#money">Money</a></nav>
+    <div class="pills">
+      <span class="st ${D.sample ? '' : statsAge > 6 ? 'warn' : ''}">Stats ${D.sample ? 'fresh' : D.stats_at ? ago(statsAge) : 'not fetched'}</span>
+      <span class="st ${m.active == null ? 'off' : ''}">Stripe ${m.active == null ? 'off' : 'on'}</span>
+      <span class="st" title="NoteDesk refuses to schedule on any other account">@${esc(D.handle)} only</span>
+      <span class="st ${q.scheduled ? '' : 'off'}">${q.scheduled} scheduled</span>
+    </div>
+    <div class="clock"><small id="cd"></small><b id="ck" class="num"></b></div>
+  </header>
+
+  <section class="hero" id="overview">
+    <div class="card">${L ? `<div class="latest">
+      <div class="cover"><span class="no">Note #${n(L.num)}</span><div class="hd">${hook(L.first)}</div>
+        <span class="live">${n(L.likes + L.restacks + L.replies)} reactions</span><div class="by"><span>@${esc(D.handle)}</span><span>${esc(L.when)}</span></div></div>
+      <div><div class="eyebrow">Latest Note</div>
+        <div class="title">${L.url && L.url !== '#' ? `<a href="${esc(L.url)}" target="_blank" rel="noopener" style="text-decoration:none">${esc(L.first)}</a>` : esc(L.first)}</div>
+        <span class="when">Posted ${esc(L.when)}${D.sample ? '' : ' ET'}</span>
+        <div class="chips">
+          <div class="chip">Impressions <b>${n(L.imp)}</b></div>
+          <div class="chip">Your average <b>${n(L.avg)}</b></div>
+          <div class="chip">Likes <b>${n(L.likes)}</b></div>
+          <div class="chip">Restacks <b>${n(L.restacks)}</b></div>
+          <div class="chip">Replies <b>${n(L.replies)}</b></div>
+          <div class="chip">Link clicks <b>${n(L.clicks)}</b></div>
+        </div>
+        <div class="next">${nx ? `<span>Next up</span><b>${esc(nx.when)}</b><span>${esc(countdown(nx.iso))}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%">${esc(nx.first)}</span>` : '<span>Nothing queued. Approve a Note in the queue folder.</span>'}</div>
+      </div></div>` : '<div class="eyebrow">Latest Note</div><p class="note">Your latest Note shows here after NoteDesk fetches your Note stats.</p>'}
+    </div>
+
+    <div class="card">
+      <div class="row"><div class="k">Readers</div><span class="note" style="margin:0">free + paid</span></div>
+      <div class="big">${n(readers)}</div>
+      <div class="tags">${delta('free', 7) == null && delta('free', 30) == null ? startTag : tg('7 days', delta('free', 7)) + tg('30 days', delta('free', 30))}<span class="tag">${n(D.free)} free</span><span class="tag">${n(m.active)} paid</span></div>
+      <div class="row" style="margin-bottom:4px"><span class="note" style="margin:0">Impressions per day · last ${day.length} days</span>
+        <div class="legend">${Object.keys(COLORS).map(k => `<span><i style="background:${COLORS[k]}"></i>${k}</span>`).join('')}</div></div>
+      ${stacked(day)}
+    </div>
+
+    <div class="card ins"><div class="row"><h2 style="margin:0">Insights</h2><span class="note" style="margin:0">from the last 7 days</span></div>
+      <ul>${insights.map(([t, h, hot]) => `<li class="${hot || ''}"><span>${t}</span><div>${h}</div></li>`).join('') || '<li><span>Start</span><div>Insights appear after NoteDesk fetches your first Note stats.</div></li>'}</ul>
+    </div>
+  </section>
+
+  <section class="mets" aria-label="Key numbers">
+    ${met(ic.sub, '#ff5a1f', 'Subscribers', 'free', n(D.free), delta('free', 7) == null ? startTag : tg('7 days', delta('free', 7)), hist.map(h => h.free), ['Typed on', D.free_date ? new Date(D.free_date + 'T12:00').toLocaleDateString('en-US', {month: 'short', day: 'numeric'}) : (D.sample ? 'weekly' : '–')], ['30 days', delta('free', 30) == null ? '–' : (delta('free', 30) > 0 ? '+' : '') + n(delta('free', 30))])}
+    ${met(ic.paid, '#16a34a', 'Paid members', 'Stripe', n(m.active), delta('paid', 7) == null ? startTag : tg('7 days', delta('paid', 7)), hist.map(h => h.paid), ['Cancelling', n(m.cancelling || 0)], ['Failed payment', n(m.past_due || 0)])}
+    ${met(ic.cash, '#0ea5e9', 'Revenue', 'monthly', `<span style="font-size:${m.mrr && Object.keys(m.mrr).length > 1 ? 19 : 26}px">${money(m.mrr)}</span>`, '<span class="tag">Per currency, never added</span>', m.mrr && Object.keys(m.mrr).length ? '<ul class="mini">' + Object.entries(m.mrr).map(([c, v]) => `<li><span>${c}</span><b>${cur(v, c)}</b></li>`).join('') + '</ul>' : [], ['Monthly plans', n(m.monthly)], ['Yearly plans', n(m.yearly)])}
+    ${met(ic.note, '#ef4444', 'Notes', '7 days', n(w.notes), `<span class="tag">${n(sum(day, 'notes'))} in 30 days</span>`, day.map(r => r.notes), ['Likes', n(w.likes)], ['Restacks', n(w.restacks)])}
+    ${met(ic.eye, '#3b82f6', 'Impressions', '7 days', n(w.views), `<span class="tag">${n(sum(day, 'imp'))} in 30 days</span>`, day.map(r => r.imp), ['Per Note', w.notes && w.views != null ? n(Math.round(w.views / w.notes)) : '–'], ['Replies', n(w.replies)])}
+    ${met(ic.click, '#8b5cf6', 'Link clicks', '7 days', n(w.clicks), `<span class="tag">${w.views ? pct(w.clicks || 0, w.views) + ' of impressions' : 'Needs Note stats'}</span>`, day.map(r => r.clicks), ['30 days', n(sum(day, 'clicks'))], ['Profile visits', n((w.kinds || {})['Profile visit'] || 0)])}
+  </section>
+
+  <div class="two" id="reach">
     <div class="card"><h2>Where your Notes were seen</h2>${bars(w.surfaces, 'Impressions by place. Feed and Notes mean Substack is showing you to new readers.')}</div>
     <div class="card"><h2>Who saw them</h2>${bars(w.audience, 'Unique people by type. Unconnected = not following or subscribed yet.')}
       ${Object.keys(w.kinds || {}).length ? '<p class="note">What they did: ' + Object.entries(w.kinds).map(([k, v]) => esc(k).toLowerCase() + ' ' + n(v)).join(' · ') + '</p>' : ''}</div>
   </div>
-  <div class="card" style="margin-bottom:14px"><h2>Review cards</h2>
+  <div class="card" style="margin-bottom:14px" id="review"><h2>Review cards</h2>
     <p class="note" style="margin:-4px 0 12px">Each Note on day 1, 3 and 7, compared with your usual Note at the same age. Score = likes + 2 × restacks + 2 × replies.</p>
     <div class="cards">${D.cards.map(c => `<div class="rc"><span class="pill ${c.tone}">${esc(c.verdict)}</span><div class="t">${esc(c.first)}</div>
       <div class="nums">${c.label} · ${n(c.likes)} likes · ${n(c.restacks)} restacks · ${n(c.replies)} replies</div>
       ${c.views != null ? `<div class="nums">${n(c.views)} impressions${c.avg != null ? ' (your average ' + n(c.avg) + ')' : ''}${c.clicks ? ' · ' + n(c.clicks) + ' link clicks' : ''}</div>` : ''}
       <div class="nums">Score ${c.score}${c.usual != null ? ' vs usual ' + c.usual : ''}${c.url !== '#' ? ` · <a href="${esc(c.url)}" target="_blank" rel="noopener">open</a>` : ''}</div></div>`).join('') || '<p class="na">Cards appear one day after a Note posts.</p>'}</div></div>
-  <div class="card"><h2>Platform by platform</h2><div class="scroll"><table class="tbl">
-    <thead><tr><th>Platform</th><th>Posts</th><th>Reach</th><th>Free sign-ups</th><th>Paid</th><th>Sign-ups that paid</th></tr></thead>
-    <tbody>${D.rows.map(r => `<tr><td><b>${esc(r.name)}</b></td><td>${n(r.sent)}</td><td>${n(r.reach)}</td><td>${n(r.free)}</td><td>${n(r.paid)}</td>
-      <td>${r.paid != null && r.free ? (100 * r.paid / r.free).toFixed(1) + '%' : '<span class="na">–</span>'}</td></tr>`).join('') || '<tr><td colspan="6" class="na">Fill data/growth_sources.json from Substack → Stats → Growth sources.</td></tr>'}</tbody></table></div></div>
+  <div class="two">
+    <div class="card"><h2>Queue</h2><p class="note" style="margin-top:0">${q.approved_count} approved and waiting · ${q.scheduled} scheduled</p>
+      <ul class="list">${q.approved.map(a => `<li><time>${esc(a.when)}</time><span>${esc(a.first)}</span></li>`).join('') || '<li class="na">Nothing waiting. Approve Notes in the queue folder.</li>'}</ul></div>
+    <div class="card" id="money"><h2>Platform by platform</h2><div class="scroll"><table class="tbl">
+      <thead><tr><th>Platform</th><th>Posts</th><th>Reach</th><th>Free sign-ups</th><th>Paid</th><th>Sign-ups that paid</th></tr></thead>
+      <tbody>${D.rows.map(r => `<tr><td><b>${esc(r.name)}</b></td><td>${n(r.sent)}</td><td>${n(r.reach)}</td><td>${n(r.free)}</td><td>${n(r.paid)}</td>
+        <td>${r.paid != null && r.free ? (100 * r.paid / r.free).toFixed(1) + '%' : '<span class="na">–</span>'}</td></tr>`).join('') || '<tr><td colspan="6" class="na">Fill data/growth_sources.json from Substack → Stats → Growth sources.</td></tr>'}</tbody></table></div></div>
+  </div>
+  <p class="foot">NoteDesk · runs on your computer · nothing posts without your click${D.sample ? '' : ' · numbers ' + esc(D.asof)}</p>
 `;
+function bars(o, hint) {
+  const e = Object.entries(o || {}), max = Math.max(1, ...e.map(x => x[1]));
+  if (!e.length) return '<p class="note">Appears after NoteDesk fetches your Note stats.</p>';
+  return `<p class="note" style="margin:-4px 0 10px">${hint}</p>` + e.map(([k, v]) => `<div style="display:grid;grid-template-columns:110px 1fr 56px;gap:8px;align-items:center;font-size:13px;margin:6px 0">
+    <span><i style="display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:${COLORS[k] || 'var(--accent)'}"></i>${esc(k)}</span><span style="background:var(--soft);border-radius:5px;height:10px;overflow:hidden"><i style="display:block;height:100%;width:${(100 * v / max).toFixed(1)}%;background:${COLORS[k] || 'var(--accent)'};border-radius:5px"></i></span>
+    <span style="text-align:right;font-variant-numeric:tabular-nums">${n(v)}</span></div>`).join('');
+}
+function tick() {
+  const tz = D.tz || 'America/New_York', now = new Date();
+  document.getElementById('ck').textContent = now.toLocaleTimeString('en-US', {timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false});
+  document.getElementById('cd').textContent = now.toLocaleDateString('en-US', {timeZone: tz, weekday: 'short', month: 'short', day: 'numeric'}) + ' · ' + (tz.split('/').pop().replace('_', ' '));
+}
+tick(); setInterval(tick, 30000);
 </script></body></html>
 """
 

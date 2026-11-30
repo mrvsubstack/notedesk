@@ -4,9 +4,16 @@
 
 Free and open source (MIT). No account, no server, no AI required.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/dashboard-dark.png">
+  <img alt="The NoteDesk dashboard: latest Note, readers, impressions per day, insights, and six key numbers. Sample data." src="docs/dashboard-light.png">
+</picture>
+
+<sub>The dashboard with sample data. Your own numbers stay on your computer.</sub>
+
 - **Notes queue:** write Notes as simple text files, approve them, and schedule each one into Substack's own scheduler with two clicks.
 - **Your formatting kept:** bold hook, one paragraph per line, prompts in quote blocks, long prompts in code blocks, your link last, your image attached.
-- **Dashboard:** free and paid subscribers, monthly revenue, every Note's likes, restacks, replies, impressions and link clicks, where it was seen and who saw it, your queue, and the money funnel, on one page.
+- **Dashboard:** a big-screen view of your latest Note, readers, impressions per day and plain-English insights, plus free and paid subscribers, monthly revenue, every Note's likes, restacks, replies, impressions and link clicks, where it was seen and who saw it, your queue, and the money funnel, on one page.
 - **Review cards:** 1, 3 and 7 days after each Note, a card says whether it beat your usual Note: *do more like this*, *about usual*, or *rework or drop*.
 - **Money funnel:** posts → reach → free sign-ups → paid members → monthly revenue, platform by platform.
 - **Safe by design:** nothing posts without your click, it checks you're on the right account first, and your login never leaves your browser.
