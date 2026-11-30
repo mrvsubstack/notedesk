@@ -284,8 +284,8 @@ a{color:inherit}
 .pills{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto}
 .st{font-size:12px;background:var(--card);border:1px solid var(--line);border-radius:999px;padding:3px 10px;color:var(--muted);white-space:nowrap}
 .st::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ok);margin-right:6px;vertical-align:1px}
-.st.warn::before{background:#f59e0b}.st.off::before{background:var(--faint)}
-.clock{display:flex;align-items:baseline;gap:8px}@media (max-width:1560px){.clock small,.brand span{display:none}.tabs a{padding:4px 10px}}.clock small{color:var(--faint);font-size:12px}.clock b{font-size:26px;font-weight:600;letter-spacing:-.02em}
+.st.warn::before{background:#f59e0b}.st.sample{background:var(--warnbg);color:var(--warn);border-color:transparent;font-weight:700}.st.sample::before{background:#f59e0b}.st.off::before{background:var(--faint)}
+.clock{display:flex;align-items:baseline;gap:8px}@media (max-width:1560px){.clock small,.brand span,.st.acct{display:none}.tabs a{padding:4px 10px}}.clock small{color:var(--faint);font-size:12px}.clock b{font-size:26px;font-weight:600;letter-spacing:-.02em}
 /* panels */
 .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px;min-width:0;box-shadow:var(--shadow)}
 .hero{display:grid;gap:14px;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr) minmax(0,.95fr);margin-bottom:14px}
@@ -477,16 +477,15 @@ const tg = (label, v) => v == null ? '' : `<span class="tag ${v > 0 ? 'up' : ''}
 const startTag = '<span class="tag">Tracking starts today</span>';
 
 document.getElementById('app').innerHTML = `
-  ${D.sample ? '<div class="banner">Sample data. These are made-up numbers to show what NoteDesk tracks. They are not anyone\'s real results.</div>' : ''}
   ${D.error ? `<div class="banner">${esc(D.error)}</div>` : ''}
   ${stale ? `<div class="banner">Free subscribers were last typed in on ${esc(D.free_date)}. Update data/growth_sources.json from Substack.</div>` : ''}
   <header class="top">
     <div class="brand"><b>Note<i>Desk</i></b><span>Substack Notes</span></div>
     <nav class="tabs" aria-label="Sections"><a class="on" href="#overview">Overview</a><a href="#reach">Reach</a><a href="#review">Review</a><a href="#talk">Comments</a><a href="#money">Money</a></nav>
-    <div class="pills">
+    <div class="pills">${D.sample ? '<span class="st sample" title="Made-up numbers to show what NoteDesk tracks. Not anyone\'s real results.">Sample data</span>' : ''}
       <span class="st ${D.sample ? '' : statsAge > 6 ? 'warn' : ''}">Stats ${D.sample ? 'fresh' : D.stats_at ? ago(statsAge) : 'not fetched'}</span>
       <span class="st ${m.active == null ? 'off' : ''}">Stripe ${m.active == null ? 'off' : 'on'}</span>
-      <span class="st" title="NoteDesk refuses to schedule on any other account">@${esc(D.handle)} only</span>
+      <span class="st acct" title="NoteDesk refuses to schedule on any other account">@${esc(D.handle)} only</span>
       <span class="st ${q.scheduled ? '' : 'off'}">${q.scheduled} scheduled</span>
     </div>
     <button class="btn" id="copy" type="button" title="Copies this week's numbers as plain text to paste into Claude">Copy for Claude</button>
@@ -564,7 +563,7 @@ document.getElementById('app').innerHTML = `
       <tbody>${D.rows.map(r => `<tr><td><b>${esc(r.name)}</b></td><td>${n(r.sent)}</td><td>${n(r.reach)}</td><td>${n(r.free)}</td><td>${n(r.paid)}</td>
         <td>${r.paid != null && r.free ? (100 * r.paid / r.free).toFixed(1) + '%' : '<span class="na">–</span>'}</td></tr>`).join('') || '<tr><td colspan="6" class="na">Fill data/growth_sources.json from Substack → Stats → Growth sources.</td></tr>'}</tbody></table></div></div>
   </div>
-  <p class="foot">NoteDesk · runs on your computer · nothing posts without your click${D.sample ? '' : ' · numbers ' + esc(D.asof)}</p>
+  <p class="foot">NoteDesk · runs on your computer · nothing posts without your click${D.sample ? ' · sample data: made-up numbers, not anyone\'s real results' : ' · numbers ' + esc(D.asof)}</p>
 `;
 function bars(o, hint) {
   const e = Object.entries(o || {}), max = Math.max(1, ...e.map(x => x[1]));
