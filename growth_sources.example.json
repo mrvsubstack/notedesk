@@ -1,0 +1,10 @@
+{
+  "_how": "Copy to data/growth_sources.json. Fill from Substack > Stats > Growth sources for the last 30 days. Leave null what you don't know.",
+  "date": "2026-12-01",
+  "free_total": null,
+  "sources": {
+    "substack": {"posts": null, "reach": null, "signups": null, "paid": null},
+    "x": {"posts": null, "reach": null, "signups": null, "paid": null},
+    "linkedin": {"posts": null, "reach": null, "signups": null, "paid": null}
+  }
+}

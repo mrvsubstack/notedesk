@@ -1,0 +1,12 @@
+{
+  "expected_handle": "your-substack-handle",
+  "image_url": "",
+  "timezone": "America/New_York",
+  "seconds_between": 5,
+  "queue_dir": "queue",
+  "log_file": "log.md",
+  "port": 8790,
+  "stripe_key_env": "STRIPE_API_KEY",
+  "substack_url": "https://yourname.substack.com/",
+  "stripe_key_file": ""
+}

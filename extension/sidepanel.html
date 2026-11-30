@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NoteDesk</title>
+<style>
+  :root { --ink:#1b1f1d; --muted:#5f6763; --line:#dde1de; --bg:#f6f7f5; --card:#fff; --accent:#ff6719; --ok:#1f6f4a; --bad:#a3271d; }
+  @media (prefers-color-scheme: dark) { :root { --ink:#eceeed; --muted:#a3aaa6; --line:#333a37; --bg:#151817; --card:#1e2220; --ok:#6fcf9b; --bad:#ff8a7a; } }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:14px; font:14px/1.45 system-ui, sans-serif; color:var(--ink); background:var(--bg); }
+  h1 { font-size:16px; margin:0 0 2px; }
+  .sub { color:var(--muted); font-size:12px; margin:0 0 12px; }
+  .bar { display:flex; gap:8px; align-items:center; margin-bottom:12px; }
+  button { font:inherit; border:1px solid var(--line); background:var(--card); color:var(--ink); border-radius:6px; padding:6px 10px; cursor:pointer; }
+  button.go { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  #status { font-size:12px; color:var(--muted); }
+  .note { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin-bottom:10px; }
+  .when { font-size:12px; color:var(--muted); margin-bottom:6px; }
+  .preview { white-space:pre-wrap; font-size:13px; max-height:9em; overflow:hidden; margin:0 0 8px; }
+  .thumb { display:block; width:100%; border-radius:6px; margin:0 0 8px; border:1px solid var(--line); }
+  .msg { font-size:12px; margin-top:6px; }
+  .msg.ok { color:var(--ok); } .msg.bad { color:var(--bad); }
+  .empty { color:var(--muted); }
+  .banner { background:#fff4d6; color:#7a4b00; border-radius:6px; padding:8px 10px; font-size:12px; font-weight:600; margin:0 0 10px; }
+  #check .msg { margin:2px 0; }
+  .bar { flex-wrap:wrap; }
+</style>
+</head>
+<body>
+  <h1>NoteDesk</h1>
+  <p class="sub">Approved Notes from your local queue. Each click schedules one Note in Substack's own scheduler.</p>
+  <p class="banner" id="demo" hidden>Demo mode: sample Notes. Nothing is sent to Substack.</p>
+  <div class="bar"><button id="refresh" type="button">Refresh</button><button id="checkBtn" type="button">Check setup</button><button id="dashBtn" type="button">Dashboard</button><span id="status"></span></div>
+  <div id="check"></div>
+  <div id="list"></div>
+  <script src="sidepanel.js"></script>
+</body>
+</html>

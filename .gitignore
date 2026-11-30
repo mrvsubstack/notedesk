@@ -1,0 +1,13 @@
+# Your own settings, Notes and history stay on your computer
+config.json
+queue/*
+!queue/.gitkeep
+log.md
+demo/log.md
+data/
+funnel.html
+__pycache__/
+.DS_Store
+dashboard.html
+dashboard-sample.html
+funnel-sample.html
