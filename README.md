@@ -13,8 +13,11 @@ Free and open source (MIT). No account, no server, no AI required.
 
 - **Notes queue:** write Notes as simple text files, approve them, and schedule each one into Substack's own scheduler with two clicks.
 - **Your formatting kept:** bold hook, one paragraph per line, prompts in quote blocks, long prompts in code blocks, your link last, your image attached.
-- **Dashboard:** a big-screen view of your latest Note, readers, impressions per day and plain-English insights, plus free and paid subscribers, monthly revenue, every Note's likes, restacks, replies, impressions and link clicks, where it was seen and who saw it, your queue, and the money funnel, on one page.
-- **Review cards:** 1, 3 and 7 days after each Note, a card says whether it beat your usual Note: *do more like this*, *about usual*, or *rework or drop*.
+- **Dashboard:** a big-screen view of your best Note of the week, impressions per day and plain-English insights, plus free and paid subscribers, monthly revenue, every Note's likes, restacks, replies, impressions and link clicks, where it was seen and who saw it, your queue, and the money funnel, on one page.
+- **Review cards:** 1, 3 and 7 days after each Note, a card says whether it beat your usual Note: *went viral* (5× your usual), *do more like this*, *about usual*, or *rework or drop*.
+- **Conversations:** new comments on your Notes and posts, the ones you haven't answered yet, and new DMs (typed into `data/inbox.json` until the Inbox tab ships: `{"date": "2026-12-01", "new": 4, "unanswered": 1}`).
+- **Paid from Notes:** new paid members from Stripe this week, next to the paid sign-ups Substack credits to Notes (from Growth sources).
+- **Feed it to Claude:** every dashboard update writes `data/claude-brief.md`, the week in plain text (best Note, verdicts, comments to answer, money per currency). Click **Copy for Claude** on the page, or point Claude Code at the file.
 - **Money funnel:** posts → reach → free sign-ups → paid members → monthly revenue, platform by platform.
 - **Safe by design:** nothing posts without your click, it checks you're on the right account first, and your login never leaves your browser.
 
@@ -70,7 +73,7 @@ Each scheduled Note shows up in Substack under **Notes → Drafts** with its tim
 ## Dashboard
 While the queue runs, open **http://127.0.0.1:8790/dashboard** (or click **Dashboard** in the panel).
 
-- **Note stats** (likes, restacks, replies) are collected every hour from your public profile while the queue runs. Run `python3 hub/stats.py` to collect once by hand.
+- **Note stats** (likes, restacks, replies) are collected every hour from your public profile while the queue runs. Run `python3 hub/stats.py` to collect once by hand. Comments are collected at the same time (`python3 hub/comments.py` by hand).
 - **Impressions, link clicks, where each Note was seen** (feed, Notes tab, profile, search…) **and who saw it** (followers, subscribers, new people) come from Substack's own *View stats* page, which only you can see. NoteDesk fetches them, at most once an hour, when you open the panel on a substack.com tab. New Notes show "Stats will be available soon" in Substack for a while; the dashboard fills in when Substack does.
 - **Free subscribers** are typed in weekly (Substack shows them only to the publication owner). The doctor reminds you when the number is over a week old.
 - **Paid members and revenue** come from Stripe if you add a key (below).
@@ -115,6 +118,7 @@ Use the tagged link anywhere outside Substack. Notes inside Substack don't need 
 | `hub/note_format.py` | turns a Note file into Substack's layout |
 | `hub/doctor.py` | checks your setup and says what to fix |
 | `hub/stats.py` | collects your Notes' likes, restacks and replies, and reads the impressions the panel fetches |
+| `hub/comments.py` | collects new comments on your Notes and posts, and which ones you haven't answered |
 | `hub/dashboard.py` | builds the dashboard and review cards |
 | `hub/funnel.py` | builds the money funnel page |
 | `hub/tag_link.py` | makes tagged links |

@@ -146,13 +146,18 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def collect_every_hour():
-    """Keeps Note stats fresh while the queue runs. Read-only."""
+    """Keeps Note stats and comments fresh while the queue runs. Read-only."""
     import stats
     while True:
         try:
             stats.collect(CONFIG["expected_handle"])
         except Exception as e:
             print(f"Note stats: {e}")
+        try:
+            import comments
+            comments.collect(CONFIG)
+        except BaseException as e:  # comments.collect exits if the user id isn't known yet
+            print(f"Comments: {e}")
         time.sleep(3600)
 
 

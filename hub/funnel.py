@@ -67,8 +67,10 @@ def stripe_money(api_key):
             after = d["data"][-1]["id"]
     month = lambda ts: datetime.fromtimestamp(ts, ET).strftime("%Y-%m")
     out = {"active": 0, "monthly": 0, "yearly": 0, "past_due": 0, "cancelling": 0, "discounted": 0,
-           "mrr_by_currency": {}, "new_by_month": {}, "canceled_by_month": {}}
+           "mrr_by_currency": {}, "new_by_month": {}, "canceled_by_month": {}, "new_7d": 0}
+    week_ago = datetime.now(ET).timestamp() - 7 * 86400
     for s in subs:
+        out["new_7d"] += s["created"] >= week_ago and s["status"] != "incomplete_expired"
         out["new_by_month"][month(s["created"])] = out["new_by_month"].get(month(s["created"]), 0) + 1
         if s["status"] == "canceled":
             when = s.get("ended_at") or s.get("canceled_at") or s["created"]
@@ -143,7 +145,7 @@ def real_data():
     return {"sample": False, "asof": datetime.now(ET).strftime("%Y-%m-%d %H:%M ET"), "sources_date": gs.get("date"),
             "rows": rows, "error": err, "free_total": gs.get("free_total"),
             "money": {"active": st.get("active"), "monthly": st.get("monthly"), "yearly": st.get("yearly"),
-                      "past_due": st.get("past_due"), "cancelling": st.get("cancelling"), "discounted": st.get("discounted"),
+                      "past_due": st.get("past_due"), "new_7d": st.get("new_7d"), "cancelling": st.get("cancelling"), "discounted": st.get("discounted"),
                       "mrr": {c: v / 100 for c, v in sorted((st.get("mrr_by_currency") or {}).items(), key=lambda x: -x[1])} or None,
                       "months": [{"m": m, "won": st["new_by_month"].get(m, 0), "lost": st["canceled_by_month"].get(m, 0)} for m in months]}}
 
@@ -154,7 +156,7 @@ def sample_data():
             ("linkedin", 60, 31000, 45, 2), ("facebook", 90, 12000, 15, 0)]
     return {"sample": True, "asof": "sample", "sources_date": "sample", "error": None, "free_total": 12000,
             "rows": [{"key": k, "name": NAMES[k], "sent": s, "reach": r, "free": f, "paid": p} for k, s, r, f, p in rows],
-            "money": {"active": 40, "monthly": 25, "yearly": 15, "past_due": 1, "cancelling": 2, "discounted": 3,
+            "money": {"active": 40, "new_7d": 3, "monthly": 25, "yearly": 15, "past_due": 1, "cancelling": 2, "discounted": 3,
                       "mrr": {"USD": 290.0},
                       "months": [{"m": m, "won": w, "lost": l} for m, w, l in
                                  [("Jun", 4, 1), ("Jul", 5, 2), ("Aug", 6, 1), ("Sep", 5, 3), ("Oct", 8, 2), ("Nov", 9, 2)]]}}

@@ -5,7 +5,8 @@
     python3 hub/dashboard.py --sample   # made-up numbers -> dashboard-sample.html
 
 Review cards: 1, 3 and 7 days after a Note posts, it's compared with your other Notes at the same age.
-Score = likes + 2 x restacks + 2 x replies. Twice your usual score or more: "Do more like this".
+Score = likes + 2 x restacks + 2 x replies. Five times your usual score (and at least 10), or five times your
+usual impressions (and at least 500): "Went viral". Twice your usual score or more: "Do more like this".
 Half or less: "Rework or drop". Views are added when Substack shows them.
 """
 import json, statistics, sys
@@ -50,6 +51,13 @@ def add_up(notes, key):
     return dict(sorted(out.items(), key=lambda x: -x[1]))
 
 
+def viral(sc, usual, views, avg):
+    """Far beyond your usual Note: 5x the score (min 10) or 5x the impressions (min 500)."""
+    by_score = usual is not None and sc >= max(5 * usual, 10)
+    by_views = bool(views and avg) and views >= max(5 * avg, 500)
+    return by_score or by_views
+
+
 def review_cards(notes, now):
     cards = []
     for days, label in CHECKPOINTS:
@@ -60,7 +68,11 @@ def review_cards(notes, now):
             if not s or now - ts(s[0]) > timedelta(days=7):
                 continue  # only fresh cards
             sc = score(s)
-            if usual is None:
+            sm = summ(n)
+            views, clicks, avg = sm.get("impressions"), (sm.get("kinds") or {}).get("Link click"), sm.get("average")
+            if viral(sc, usual, views, avg):
+                verdict, tone = "Went viral", "viral"
+            elif usual is None:
                 verdict, tone = "Not enough Notes yet to compare", "neutral"
             elif sc == 0 and usual == 0:
                 verdict, tone = "No reactions yet (same as usual)", "neutral"
@@ -70,12 +82,10 @@ def review_cards(notes, now):
                 verdict, tone = "Rework or drop this angle", "bad"
             else:
                 verdict, tone = "About usual", "neutral"
-            sm = summ(n)
-            views, clicks, avg = sm.get("impressions"), (sm.get("kinds") or {}).get("Link click"), sm.get("average")
             cards.append({"clicks": clicks, "avg": avg, "label": label, "first": n["first"], "url": n["url"], "likes": s[1], "restacks": s[2],
                           "replies": s[3], "score": sc, "usual": usual, "views": views, "verdict": verdict, "tone": tone,
                           "when": s[0]})
-    tone_rank = {"good": 0, "bad": 1, "neutral": 2}
+    tone_rank = {"viral": 0, "good": 1, "bad": 2, "neutral": 3}
     return sorted(cards, key=lambda c: (tone_rank[c["tone"]], c["when"]), reverse=False)[:12]
 
 
@@ -126,6 +136,22 @@ def daily_series(notes, now, tz, days=30):
     return [{"d": d.isoformat(), **rows[d]} for d in sorted(rows)]
 
 
+def best_note(notes, now, tz):
+    """The week's best Note: highest score (likes + 2 x restacks + 2 x replies), then most impressions.
+    Falls back to the latest Note when nothing posted this week."""
+    week = [n for n in notes.values() if now - timedelta(days=7) <= ts(n["date"]) <= now]
+    if not week:
+        return latest_note(notes, now, tz)
+    last = lambda n: n["snapshots"][-1] if n["snapshots"] else [None, 0, 0, 0]
+    n = max(week, key=lambda x: (score(last(x)), summ(x).get("impressions") or 0, x["date"]))
+    out = latest_note({"x": n}, now, tz)
+    out["num"] = sum(1 for m in notes.values() if ts(m["date"]) <= ts(n["date"]))
+    out["label"] = "Best Note this week"
+    out["score"] = score(last(n))
+    out["of"] = len(week)
+    return out
+
+
 def latest_note(notes, now, tz):
     posted = [n for n in notes.values() if ts(n["date"]) <= now]
     if not posted:
@@ -134,7 +160,19 @@ def latest_note(notes, now, tz):
     sm, last = summ(n), (n["snapshots"][-1] if n["snapshots"] else [None, 0, 0, 0])
     return {"first": n["first"], "url": n["url"], "when": ts(n["date"]).astimezone(tz).strftime("%b %-d, %H:%M"),
             "iso": ts(n["date"]).isoformat(), "num": len(posted), "likes": last[1], "restacks": last[2], "replies": last[3],
-            "imp": sm.get("impressions"), "avg": sm.get("average"), "clicks": (sm.get("kinds") or {}).get("Link click")}
+            "imp": sm.get("impressions"), "avg": sm.get("average"), "clicks": (sm.get("kinds") or {}).get("Link click"),
+            "label": "Latest Note"}
+
+
+def comments_summary():
+    import comments
+    c = comments.load()
+    if not c:
+        return None
+    items = c.get("items", [])
+    return {"at": c.get("at"), "days": c.get("days", 7), "new": len(items), "notes": sum(i["kind"] == "Note" for i in items),
+            "posts": sum(i["kind"] == "Post" for i in items), "open": [i for i in items if not i["answered"]][:8],
+            "unanswered": sum(not i["answered"] for i in items), "errors": c.get("errors", [])}
 
 
 def remember_subscribers(free, paid):
@@ -165,7 +203,9 @@ def real_data():
                      "clicks": add_up(week, "kinds").get("Link click") if views else None,
                      "kinds": add_up(week, "kinds"), "surfaces": add_up(week, "surfaces"), "audience": add_up(week, "audience")},
             "cards": review_cards(notes, now), "queue": queue_summary(cfg, tz),
-            "tz": str(tz), "daily": daily_series(notes, now, tz), "latest": latest_note(notes, now, tz)}
+            "tz": str(tz), "daily": daily_series(notes, now, tz), "latest": best_note(notes, now, tz),
+            "comments": comments_summary(), "inbox": funnel.load(DATA / "inbox.json", None),
+            "paid_from_notes": ((gs.get("sources") or {}).get("substack") or {}).get("paid"), "sources_date": gs.get("date")}
 
 
 def sample_data():
@@ -180,7 +220,8 @@ def sample_data():
                      "kinds": {"Like": 340, "Link click": 260, "Profile visit": 120, "Restack": 41},
                      "surfaces": {"Feed": 9800, "Notes": 4100, "Profile page": 2300, "Notifications": 1400, "Search": 800},
                      "audience": {"Unconnected": 6200, "Followers": 3900, "Subscribers": 2100}},
-            "cards": [card("Day 3", "YOUR FIRST LINE DECIDES WHETHER ANYONE READS THE SECOND.", 48, 9, 6, 3100, "Do more like this", "good"),
+            "cards": [card("Day 3", "YOUR FIRST LINE DECIDES WHETHER ANYONE READS THE SECOND.", 186, 31, 24, 6400, "Went viral", "viral"),
+                      card("Day 3", "STOP SAVING PROMPTS YOU NEVER REUSE.", 48, 9, 6, 3100, "Do more like this", "good"),
                       card("Day 1", "THE PROMPT I USE BEFORE EVERY DRAFT.", 15, 1, 2, 900, "About usual", "neutral"),
                       card("Day 7", "WHY I STOPPED POSTING THREADS.", 3, 0, 0, 260, "Rework or drop this angle", "bad")],
             "queue": {"approved": [{"when": "2031-01-05 09:00", "first": "YOUR FIRST LINE DECIDES WHETHER ANYONE READS THE SECOND."},
@@ -188,9 +229,18 @@ def sample_data():
                       "approved_count": 2, "scheduled": 14,
                       "next": {"when": "2031-01-05 09:00", "first": "YOUR FIRST LINE DECIDES WHETHER ANYONE READS THE SECOND.",
                                "status": "approved", "iso": None}},
-            "tz": "America/New_York", "daily": sample_daily(),
-            "latest": {"first": "THE PROMPT I USE BEFORE EVERY DRAFT.", "url": "#", "when": "Jan 4, 13:00", "iso": None, "num": 214,
-                       "likes": 15, "restacks": 1, "replies": 2, "imp": 900, "avg": 880, "clicks": 14}}
+            "tz": "America/New_York", "daily": sample_daily(), "paid_from_notes": 6, "sources_date": "sample",
+            "inbox": {"date": "sample", "new": 9, "unanswered": 2},
+            "comments": {"at": "sample", "days": 7, "new": 23, "notes": 17, "posts": 6, "unanswered": 3, "errors": [],
+                         "open": [{"kind": "Note", "who": "A reader", "date": "2031-01-04T15:10:00Z", "url": "#", "where": "THE PROMPT I USE BEFORE EVERY DRAFT.",
+                                   "text": "Does this work for long-form posts too, or only Notes?", "answered": False},
+                                  {"kind": "Post", "who": "Another reader", "date": "2031-01-03T09:20:00Z", "url": "#", "where": "How I plan a week of Notes",
+                                   "text": "Where do you keep the prompts so you can find them later?", "answered": False},
+                                  {"kind": "Note", "who": "A subscriber", "date": "2031-01-02T21:05:00Z", "url": "#", "where": "LONG PROMPTS GO IN A CODE BLOCK.",
+                                   "text": "Tried it this morning. Saved me a rewrite.", "answered": False}]},
+            "latest": {"first": "YOUR FIRST LINE DECIDES WHETHER ANYONE READS THE SECOND.", "url": "#", "when": "Jan 2, 09:00", "iso": None, "num": 209,
+                       "likes": 186, "restacks": 31, "replies": 24, "imp": 6400, "avg": 880, "clicks": 96, "label": "Best Note this week",
+                       "score": 296, "of": 21}}
 
 
 def sample_daily():
@@ -235,7 +285,7 @@ a{color:inherit}
 .st{font-size:12px;background:var(--card);border:1px solid var(--line);border-radius:999px;padding:3px 10px;color:var(--muted);white-space:nowrap}
 .st::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ok);margin-right:6px;vertical-align:1px}
 .st.warn::before{background:#f59e0b}.st.off::before{background:var(--faint)}
-.clock{display:flex;align-items:baseline;gap:8px}.clock small{color:var(--faint);font-size:12px}.clock b{font-size:26px;font-weight:600;letter-spacing:-.02em}
+.clock{display:flex;align-items:baseline;gap:8px}@media (max-width:1560px){.clock small,.brand span{display:none}.tabs a{padding:4px 10px}}.clock small{color:var(--faint);font-size:12px}.clock b{font-size:26px;font-weight:600;letter-spacing:-.02em}
 /* panels */
 .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px;min-width:0;box-shadow:var(--shadow)}
 .hero{display:grid;gap:14px;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr) minmax(0,.95fr);margin-bottom:14px}
@@ -258,7 +308,7 @@ a{color:inherit}
 .title{font-size:21px;font-weight:800;line-height:1.25;letter-spacing:-.02em;margin:4px 0 6px;overflow-wrap:anywhere}
 .when{display:inline-block;background:var(--soft);border-radius:8px;padding:3px 9px;font-size:12.5px;color:var(--muted);margin-bottom:12px}
 .chips{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px}
-.chip{display:flex;justify-content:space-between;align-items:center;background:var(--soft);border-radius:10px;padding:7px 10px;font-size:13px}
+.chip{display:flex;gap:8px;justify-content:space-between;align-items:center;background:var(--soft);border-radius:10px;padding:7px 10px;font-size:13px}
 .chip b{font-variant-numeric:tabular-nums}.chip .up{color:var(--ok);font-weight:700}
 .next{border-top:1px dashed var(--line);padding-top:10px;font-size:12.5px;color:var(--muted);display:flex;gap:8px;flex-wrap:wrap}
 .next b{color:var(--fg)}
@@ -279,7 +329,7 @@ svg text{fill:var(--faint);font-size:10px}
 .ins li.hot span{color:var(--bad);background:var(--card)}
 .ins li b{font-variant-numeric:tabular-nums}
 /* metric cards */
-.mets{display:grid;gap:12px;grid-template-columns:repeat(6,minmax(0,1fr));margin-bottom:14px}
+.mets{display:grid;gap:12px;grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:14px}
 @media (max-width:1100px){.mets{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media (max-width:620px){.mets{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .met{padding:14px 14px 12px;display:flex;flex-direction:column;position:relative;overflow:hidden}
@@ -299,6 +349,16 @@ svg text{fill:var(--faint);font-size:10px}
 .rc .nums{font-size:12.5px;color:var(--muted);font-variant-numeric:tabular-nums}
 .pill{align-self:flex-start;font-size:12px;font-weight:700;border-radius:999px;padding:2px 9px;background:var(--soft);color:var(--muted)}
 .pill.good{background:var(--okbg);color:var(--ok)} .pill.bad{background:var(--badbg);color:var(--bad)}
+.pill.viral{background:linear-gradient(90deg,#ff5a1f,#e1306c,#8b5cf6);color:#fff}
+.rc.viral{border-color:transparent;background:linear-gradient(var(--card),var(--card)) padding-box,linear-gradient(90deg,#ff5a1f,#e1306c,#8b5cf6) border-box;border:1.5px solid transparent}
+.btn{font:inherit;font-size:12px;font-weight:700;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:999px;padding:4px 12px;cursor:pointer}
+.btn:hover{border-color:var(--accent)}.btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.cm{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.cm li{background:var(--soft);border-radius:12px;padding:9px 11px;font-size:13px;min-width:0}
+.cm li small{display:block;color:var(--muted);font-size:11.5px;margin-bottom:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cm li a{text-decoration:none}
+pre.brief{white-space:pre-wrap;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--soft);border-radius:12px;padding:12px;max-height:340px;overflow:auto;margin:10px 0 0}
+details summary{cursor:pointer;color:var(--muted);font-size:13px}
 .cards{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(240px,1fr))}
 .list{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:8px}
 .list li{display:flex;gap:10px;font-size:13px;min-width:0}
@@ -330,6 +390,8 @@ const ic = {
   cash: c => `<svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect width="22" height="22" rx="6" fill="${c}"/><rect x="4.5" y="7" width="13" height="8" rx="1.5" stroke="#fff" stroke-width="1.6" fill="none"/><circle cx="11" cy="11" r="1.8" fill="#fff"/></svg>`,
   note: c => `<svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect width="22" height="22" rx="6" fill="${c}"/><path d="M6.5 6h9v7l-3 3h-6z" stroke="#fff" stroke-width="1.6" fill="none" stroke-linejoin="round"/><path d="M8.5 9h5M8.5 11.5h3" stroke="#fff" stroke-width="1.6"/></svg>`,
   eye: c => `<svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect width="22" height="22" rx="6" fill="${c}"/><path d="M4.5 11s2.4-4.2 6.5-4.2 6.5 4.2 6.5 4.2-2.4 4.2-6.5 4.2S4.5 11 4.5 11z" stroke="#fff" stroke-width="1.6" fill="none"/><circle cx="11" cy="11" r="1.9" fill="#fff"/></svg>`,
+  talk: c => `<svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect width="22" height="22" rx="6" fill="${c}"/><path d="M5.5 7.5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v4.5a2 2 0 0 1-2 2H10l-3 2.5V14h0a2 2 0 0 1-1.5-2z" stroke="#fff" stroke-width="1.6" fill="none" stroke-linejoin="round"/></svg>`,
+  dm: c => `<svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect width="22" height="22" rx="6" fill="${c}"/><rect x="5" y="6.5" width="12" height="9" rx="1.5" stroke="#fff" stroke-width="1.6" fill="none"/><path d="M5.5 7.5l5.5 4 5.5-4" stroke="#fff" stroke-width="1.6" fill="none"/></svg>`,
   click: c => `<svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect width="22" height="22" rx="6" fill="${c}"/><path d="M8 6l7.5 5.2-3.3.8 1.9 3.6-1.5.8-1.9-3.6L8 15z" fill="#fff"/></svg>`,
 };
 
@@ -347,7 +409,7 @@ function spark(vals, color) {
 }
 function stacked(rows) {
   if (!sum(rows, 'imp')) return '<p class="note">Bars appear once NoteDesk has fetched impressions for your Notes.</p>';
-  const W = 520, H = 230, P = 40, bw = (W - P) / rows.length, max = Math.max(1, ...rows.map(r => r.imp));
+  const W = 520, H = 300, P = 40, bw = (W - P) / rows.length, max = Math.max(1, ...rows.map(r => r.imp));
   const nice = Math.pow(10, Math.floor(Math.log10(max))), top = Math.ceil(max / nice) * nice;
   const y = v => H - 18 - v / top * (H - 30);
   let g = [0, .5, 1].map(f => `<line x1="${P}" x2="${W}" y1="${y(top * f)}" y2="${y(top * f)}" stroke="var(--line)" stroke-dasharray="${f ? '3 3' : ''}"/><text x="${P - 4}" y="${y(top * f) + 3}" text-anchor="end">${(top * f).toLocaleString()}</text>`).join('');
@@ -385,9 +447,14 @@ if (totS) insights.push(push >= pull
   : ['Reach', `<b>${pct(pull, totS)}</b> of this week's impressions came from your profile and search: people already looking for you. Feed and Notes brought <b>${pct(push, totS)}</b>.`]);
 if (totA) insights.push(['Audience', `<b>${n(aud['Unconnected'] || 0)}</b> of <b>${n(totA)}</b> people who saw your Notes don't follow or subscribe yet.`]);
 if (bestDay && bestDay.imp) insights.push(['Best day', `<b>${bestDay.d.slice(5)}</b> had the most impressions this week: <b>${n(bestDay.imp)}</b> from ${n(bestDay.notes)} Notes.`]);
-if (w.notes && !w.views) insights.push(['Notes', `<b>${n(w.notes)}</b> Notes in 7 days got <b>${n(w.likes)}</b> ${w.likes === 1 ? 'like' : 'likes'}, <b>${n(w.restacks)}</b> ${w.restacks === 1 ? 'restack' : 'restacks'} and <b>${n(w.replies)}</b> ${w.replies === 1 ? 'reply' : 'replies'}.`]);
+if (w.notes && !w.views && insights.length < 6) insights.push(['Notes', `<b>${n(w.notes)}</b> Notes in 7 days got <b>${n(w.likes)}</b> ${w.likes === 1 ? 'like' : 'likes'}, <b>${n(w.restacks)}</b> ${w.restacks === 1 ? 'restack' : 'restacks'} and <b>${n(w.replies)}</b> ${w.replies === 1 ? 'reply' : 'replies'}.`]);
 if (m.active != null) insights.push(['Money', `<b>${n(m.active)}</b> paying${m.cancelling ? `, <b>${m.cancelling}</b> cancelling at renewal` : ''}${m.past_due ? `, <b>${m.past_due}</b> failed payment` : ''}.`]);
-if (w.views) insights.push(['Clicks', `<b>${n(w.clicks || 0)}</b> link clicks from <b>${n(w.views)}</b> impressions (<b>${pct(w.clicks || 0, w.views)}</b>). Clicks are the step before a sign-up.`, 'hot']);
+const viralCard = (D.cards || []).find(c => c.tone === 'viral');
+if (viralCard) insights.unshift(['Viral', `<b>"${esc(viralCard.first.slice(0, 60))}"</b> went far past your usual Note: score <b>${viralCard.score}</b> vs <b>${viralCard.usual ?? '–'}</b>. Write the next one in the same pattern.`, 'hot']);
+const C = D.comments, IB = D.inbox;
+if (C && C.unanswered) insights.unshift(['Reply', `<b>${C.unanswered}</b> ${C.unanswered === 1 ? 'comment is' : 'comments are'} waiting for your answer. Replies keep readers coming back.`, 'hot']);
+if (w.views && !(C && C.unanswered) && !viralCard) insights.push(['Clicks', `<b>${n(w.clicks || 0)}</b> link clicks from <b>${n(w.views)}</b> impressions (<b>${pct(w.clicks || 0, w.views)}</b>). Clicks are the step before a sign-up.`, 'hot']);
+else if (w.views) insights.push(['Clicks', `<b>${n(w.clicks || 0)}</b> link clicks from <b>${n(w.views)}</b> impressions (<b>${pct(w.clicks || 0, w.views)}</b>).`]);
 
 const statsAge = D.stats_at && !D.sample ? (Date.now() - new Date(D.stats_at.replace(' ', 'T') + (D.stats_at.includes('+') || D.stats_at.endsWith('Z') ? '' : 'Z'))) / 36e5 : 0;
 const ago = h => h < 1 ? 'just now' : h < 24 ? Math.round(h) + 'h ago' : Math.round(h / 24) + 'd ago';
@@ -403,7 +470,7 @@ const hook = t => { const e = esc(t), words = e.split(' '); if (words.length < 4
 
 function met(icon, color, label, unit, value, tags, series, f1, f2) {
   return `<div class="card met" style="--tint:${color}"><div class="h">${icon(color)}<b>${label}</b><small>${unit}</small></div>
-    <div class="v">${value}</div><div class="tags" style="margin:0">${tags}</div>${typeof series === 'string' ? series : spark(series, color)}
+    <div class="v">${value}</div><div class="tags" style="margin:0">${tags}</div>${typeof series === 'string' ? series : series.length ? spark(series, color) : '<div style="height:20px"></div>'}
     <div class="f"><div>${f1[0]}<b>${f1[1]}</b></div><div>${f2[0]}<b>${f2[1]}</b></div></div></div>`;
 }
 const tg = (label, v) => v == null ? '' : `<span class="tag ${v > 0 ? 'up' : ''}">${label} ${v > 0 ? '+' : ''}${Number(v).toLocaleString()}</span>`;
@@ -415,26 +482,27 @@ document.getElementById('app').innerHTML = `
   ${stale ? `<div class="banner">Free subscribers were last typed in on ${esc(D.free_date)}. Update data/growth_sources.json from Substack.</div>` : ''}
   <header class="top">
     <div class="brand"><b>Note<i>Desk</i></b><span>Substack Notes</span></div>
-    <nav class="tabs" aria-label="Sections"><a class="on" href="#overview">Overview</a><a href="#reach">Reach</a><a href="#review">Review</a><a href="#money">Money</a></nav>
+    <nav class="tabs" aria-label="Sections"><a class="on" href="#overview">Overview</a><a href="#reach">Reach</a><a href="#review">Review</a><a href="#talk">Comments</a><a href="#money">Money</a></nav>
     <div class="pills">
       <span class="st ${D.sample ? '' : statsAge > 6 ? 'warn' : ''}">Stats ${D.sample ? 'fresh' : D.stats_at ? ago(statsAge) : 'not fetched'}</span>
       <span class="st ${m.active == null ? 'off' : ''}">Stripe ${m.active == null ? 'off' : 'on'}</span>
       <span class="st" title="NoteDesk refuses to schedule on any other account">@${esc(D.handle)} only</span>
       <span class="st ${q.scheduled ? '' : 'off'}">${q.scheduled} scheduled</span>
     </div>
+    <button class="btn" id="copy" type="button" title="Copies this week's numbers as plain text to paste into Claude">Copy for Claude</button>
     <div class="clock"><small id="cd"></small><b id="ck" class="num"></b></div>
   </header>
 
   <section class="hero" id="overview">
     <div class="card">${L ? `<div class="latest">
       <div class="cover"><span class="no">Note #${n(L.num)}</span><div class="hd">${hook(L.first)}</div>
-        <span class="live">${n(L.likes + L.restacks + L.replies)} reactions</span><div class="by"><span>@${esc(D.handle)}</span><span>${esc(L.when)}</span></div></div>
-      <div><div class="eyebrow">Latest Note</div>
+        <span class="live">${L.score != null ? 'score ' + n(L.score) : n(L.likes + L.restacks + L.replies) + ' reactions'}</span><div class="by"><span>@${esc(D.handle)}</span><span>${esc(L.when)}</span></div></div>
+      <div><div class="eyebrow">${esc(L.label || 'Latest Note')}${L.of ? ` · top of ${n(L.of)}` : ''}</div>
         <div class="title">${L.url && L.url !== '#' ? `<a href="${esc(L.url)}" target="_blank" rel="noopener" style="text-decoration:none">${esc(L.first)}</a>` : esc(L.first)}</div>
         <span class="when">Posted ${esc(L.when)}${D.sample ? '' : ' ET'}</span>
         <div class="chips">
           <div class="chip">Impressions <b>${n(L.imp)}</b></div>
-          <div class="chip">Your average <b>${n(L.avg)}</b></div>
+          <div class="chip">Usual <b>${n(L.avg)}</b></div>
           <div class="chip">Likes <b>${n(L.likes)}</b></div>
           <div class="chip">Restacks <b>${n(L.restacks)}</b></div>
           <div class="chip">Replies <b>${n(L.replies)}</b></div>
@@ -445,25 +513,27 @@ document.getElementById('app').innerHTML = `
     </div>
 
     <div class="card">
-      <div class="row"><div class="k">Readers</div><span class="note" style="margin:0">free + paid</span></div>
-      <div class="big">${n(readers)}</div>
-      <div class="tags">${delta('free', 7) == null && delta('free', 30) == null ? startTag : tg('7 days', delta('free', 7)) + tg('30 days', delta('free', 30))}<span class="tag">${n(D.free)} free</span><span class="tag">${n(m.active)} paid</span></div>
+      <div class="row"><div class="k">Notes impressions</div><span class="note" style="margin:0">last 7 days</span></div>
+      <div class="big">${n(w.views)}</div>
+      <div class="tags"><span class="tag">${n(w.notes)} Notes</span><span class="tag">${n(w.likes)} likes</span><span class="tag">${n(w.restacks)} restacks</span><span class="tag">${n(w.clicks)} link clicks</span><span class="tag">${n(readers)} readers</span></div>
       <div class="row" style="margin-bottom:4px"><span class="note" style="margin:0">Impressions per day · last ${day.length} days</span>
         <div class="legend">${Object.keys(COLORS).map(k => `<span><i style="background:${COLORS[k]}"></i>${k}</span>`).join('')}</div></div>
       ${stacked(day)}
     </div>
 
     <div class="card ins"><div class="row"><h2 style="margin:0">Insights</h2><span class="note" style="margin:0">from the last 7 days</span></div>
-      <ul>${insights.map(([t, h, hot]) => `<li class="${hot || ''}"><span>${t}</span><div>${h}</div></li>`).join('') || '<li><span>Start</span><div>Insights appear after NoteDesk fetches your first Note stats.</div></li>'}</ul>
+      <ul>${insights.slice(0, 6).map(([t, h, hot]) => `<li class="${hot || ''}"><span>${t}</span><div>${h}</div></li>`).join('') || '<li><span>Start</span><div>Insights appear after NoteDesk fetches your first Note stats.</div></li>'}</ul>
     </div>
   </section>
 
   <section class="mets" aria-label="Key numbers">
-    ${met(ic.sub, '#ff5a1f', 'Subscribers', 'free', n(D.free), delta('free', 7) == null ? startTag : tg('7 days', delta('free', 7)), hist.map(h => h.free), ['Typed on', D.free_date ? new Date(D.free_date + 'T12:00').toLocaleDateString('en-US', {month: 'short', day: 'numeric'}) : (D.sample ? 'weekly' : '–')], ['30 days', delta('free', 30) == null ? '–' : (delta('free', 30) > 0 ? '+' : '') + n(delta('free', 30))])}
-    ${met(ic.paid, '#16a34a', 'Paid members', 'Stripe', n(m.active), delta('paid', 7) == null ? startTag : tg('7 days', delta('paid', 7)), hist.map(h => h.paid), ['Cancelling', n(m.cancelling || 0)], ['Failed payment', n(m.past_due || 0)])}
-    ${met(ic.cash, '#0ea5e9', 'Revenue', 'monthly', `<span style="font-size:${m.mrr && Object.keys(m.mrr).length > 1 ? 19 : 26}px">${money(m.mrr)}</span>`, '<span class="tag">Per currency, never added</span>', m.mrr && Object.keys(m.mrr).length ? '<ul class="mini">' + Object.entries(m.mrr).map(([c, v]) => `<li><span>${c}</span><b>${cur(v, c)}</b></li>`).join('') + '</ul>' : [], ['Monthly plans', n(m.monthly)], ['Yearly plans', n(m.yearly)])}
-    ${met(ic.note, '#ef4444', 'Notes', '7 days', n(w.notes), `<span class="tag">${n(sum(day, 'notes'))} in 30 days</span>`, day.map(r => r.notes), ['Likes', n(w.likes)], ['Restacks', n(w.restacks)])}
-    ${met(ic.eye, '#3b82f6', 'Impressions', '7 days', n(w.views), `<span class="tag">${n(sum(day, 'imp'))} in 30 days</span>`, day.map(r => r.imp), ['Per Note', w.notes && w.views != null ? n(Math.round(w.views / w.notes)) : '–'], ['Replies', n(w.replies)])}
+    ${met(ic.sub, '#ff5a1f', 'New subscribers', '7 days', delta('free', 7) == null ? '<span class="na">–</span>' : (delta('free', 7) > 0 ? '+' : '') + n(delta('free', 7)), delta('free', 30) == null ? startTag : tg('30 days', delta('free', 30)), hist.map(h => h.free), ['Free total', n(D.free)], ['Typed on', D.free_date ? new Date(D.free_date + 'T12:00').toLocaleDateString('en-US', {month: 'short', day: 'numeric'}) : (D.sample ? 'weekly' : '–')])}
+    ${met(ic.paid, '#16a34a', 'Paid members', 'Stripe', n(m.active), m.new_7d != null ? tg('new 7 days', m.new_7d) || '<span class="tag">No new this week</span>' : '<span class="tag">Stripe not connected</span>', hist.map(h => h.paid), ['From Notes, 30 days', n(D.paid_from_notes)], ['Cancelling', n(m.cancelling || 0)])}
+    ${met(ic.cash, '#0ea5e9', 'Revenue', 'monthly', `<span style="font-size:${m.mrr && Object.keys(m.mrr).length > 1 ? 19 : 26}px">${money(m.mrr)}</span>`, '<span class="tag">Per currency, never added</span>', m.mrr && Object.keys(m.mrr).length ? '<ul class="mini">' + Object.entries(m.mrr).map(([c, v]) => `<li><span>${c}</span><b>${cur(v, c)}</b></li>`).join('') + '</ul>' : [], ['Monthly plans', n(m.monthly)], ['Failed payment', n(m.past_due || 0)])}
+    ${met(ic.talk, '#e1306c', 'New comments', '7 days', C ? n(C.new) : '<span class="na">–</span>', C ? (C.unanswered ? `<span class="tag" style="background:var(--badbg);color:var(--bad);font-weight:700">${C.unanswered} not answered</span>` : '<span class="tag up">All answered</span>') : '<span class="tag">Run hub/comments.py</span>', [], ['On Notes', C ? n(C.notes) : '–'], ['On posts', C ? n(C.posts) : '–'])}
+    ${met(ic.dm, '#f59e0b', 'New DMs', '7 days', IB ? n(IB.new) : '<span class="na">–</span>', IB ? (IB.unanswered ? `<span class="tag" style="background:var(--badbg);color:var(--bad);font-weight:700">${IB.unanswered} not answered</span>` : '<span class="tag up">All answered</span>') : '<span class="tag">Not connected yet</span>', [], ['Updated', IB ? esc(IB.date) : '–'], ['Source', IB ? 'inbox.json' : 'Inbox tab, coming'])}
+    ${met(ic.note, '#ef4444', 'Notes', '7 days', n(w.notes), `<span class="tag">${n(sum(day, 'notes'))} in 30 days</span>`, day.map(r => r.notes), ['Likes', n(w.likes)], ['Replies', n(w.replies)])}
+    ${met(ic.eye, '#3b82f6', 'Impressions', '7 days', n(w.views), `<span class="tag">${n(sum(day, 'imp'))} in 30 days</span>`, day.map(r => r.imp), ['Per Note', w.notes && w.views != null ? n(Math.round(w.views / w.notes)) : '–'], ['Restacks', n(w.restacks)])}
     ${met(ic.click, '#8b5cf6', 'Link clicks', '7 days', n(w.clicks), `<span class="tag">${w.views ? pct(w.clicks || 0, w.views) + ' of impressions' : 'Needs Note stats'}</span>`, day.map(r => r.clicks), ['30 days', n(sum(day, 'clicks'))], ['Profile visits', n((w.kinds || {})['Profile visit'] || 0)])}
   </section>
 
@@ -473,11 +543,19 @@ document.getElementById('app').innerHTML = `
       ${Object.keys(w.kinds || {}).length ? '<p class="note">What they did: ' + Object.entries(w.kinds).map(([k, v]) => esc(k).toLowerCase() + ' ' + n(v)).join(' · ') + '</p>' : ''}</div>
   </div>
   <div class="card" style="margin-bottom:14px" id="review"><h2>Review cards</h2>
-    <p class="note" style="margin:-4px 0 12px">Each Note on day 1, 3 and 7, compared with your usual Note at the same age. Score = likes + 2 × restacks + 2 × replies.</p>
-    <div class="cards">${D.cards.map(c => `<div class="rc"><span class="pill ${c.tone}">${esc(c.verdict)}</span><div class="t">${esc(c.first)}</div>
+    <p class="note" style="margin:-4px 0 12px">Each Note on day 1, 3 and 7, compared with your usual Note at the same age. Score = likes + 2 × restacks + 2 × replies. <b>Went viral</b> = 5× your usual score or impressions.</p>
+    <div class="cards">${D.cards.map(c => `<div class="rc ${c.tone === 'viral' ? 'viral' : ''}"><span class="pill ${c.tone}">${c.tone === 'viral' ? '🔥 ' : ''}${esc(c.verdict)}</span><div class="t">${esc(c.first)}</div>
       <div class="nums">${c.label} · ${n(c.likes)} likes · ${n(c.restacks)} restacks · ${n(c.replies)} replies</div>
       ${c.views != null ? `<div class="nums">${n(c.views)} impressions${c.avg != null ? ' (your average ' + n(c.avg) + ')' : ''}${c.clicks ? ' · ' + n(c.clicks) + ' link clicks' : ''}</div>` : ''}
       <div class="nums">Score ${c.score}${c.usual != null ? ' vs usual ' + c.usual : ''}${c.url !== '#' ? ` · <a href="${esc(c.url)}" target="_blank" rel="noopener">open</a>` : ''}</div></div>`).join('') || '<p class="na">Cards appear one day after a Note posts.</p>'}</div></div>
+  <div class="two" id="talk">
+    <div class="card"><h2>Comments waiting for you</h2>
+      <p class="note" style="margin-top:0">${C ? `${n(C.new)} new in ${C.days} days · ${n(C.unanswered)} not answered${C.errors && C.errors.length ? ' · could not read ' + esc(C.errors.join('; ')) : ''}` : 'Run python3 hub/comments.py (the queue server does it every hour).'}</p>
+      <ul class="cm">${C && C.open.length ? C.open.map(i => `<li><small>${esc(i.kind)} · ${esc(i.where)}</small><a href="${esc(i.url)}" target="_blank" rel="noopener"><b>${esc(i.who)}:</b> ${esc(i.text)}</a></li>`).join('') : `<li class="na">${C ? 'Nothing waiting. Every comment has an answer.' : 'No comments collected yet.'}</li>`}</ul></div>
+    <div class="card"><div class="row"><h2 style="margin:0">For Claude</h2><button class="btn" id="copy2" type="button">Copy</button></div>
+      <p class="note">The week in plain text: best Note, verdicts, comments to answer, money per currency. Paste it into Claude, or point Claude Code at <code>data/claude-brief.md</code> (rewritten every time the dashboard updates).</p>
+      <details><summary>Show the brief</summary><pre class="brief">${esc(D.brief)}</pre></details></div>
+  </div>
   <div class="two">
     <div class="card"><h2>Queue</h2><p class="note" style="margin-top:0">${q.approved_count} approved and waiting · ${q.scheduled} scheduled</p>
       <ul class="list">${q.approved.map(a => `<li><time>${esc(a.when)}</time><span>${esc(a.first)}</span></li>`).join('') || '<li class="na">Nothing waiting. Approve Notes in the queue folder.</li>'}</ul></div>
@@ -501,11 +579,66 @@ function tick() {
   document.getElementById('cd').textContent = now.toLocaleDateString('en-US', {timeZone: tz, weekday: 'short', month: 'short', day: 'numeric'}) + ' · ' + (tz.split('/').pop().replace('_', ' '));
 }
 tick(); setInterval(tick, 30000);
+for (const id of ['copy', 'copy2']) document.getElementById(id).addEventListener('click', async e => {
+  const b = e.currentTarget, was = b.textContent;
+  try { await navigator.clipboard.writeText(D.brief); b.textContent = 'Copied'; }
+  catch { const t = document.createElement('textarea'); t.value = D.brief; document.body.append(t); t.select(); document.execCommand('copy'); t.remove(); b.textContent = 'Copied'; }
+  setTimeout(() => b.textContent = was, 1600);
+});
 </script></body></html>
 """
 
 
+def brief(d):
+    """The week in plain text for Claude (or any AI): paste it in, or point Claude at data/claude-brief.md."""
+    num = lambda v: "unknown" if v is None else f"{v:,}" if isinstance(v, int) else str(v)
+    w, m, q, L, c, ib = d["week"], d.get("money") or {}, d["queue"], d.get("latest"), d.get("comments"), d.get("inbox")
+    lines = [f"# NoteDesk brief: @{d.get('handle')} on Substack", "",
+             ("SAMPLE DATA: made-up numbers, not real results." if d.get("sample") else f"Numbers as of {d.get('asof')}. Note stats collected {d.get('stats_at') or 'never'} (UTC)."),
+             "Use only these numbers. Anything marked unknown was not collected; don't guess it.", "",
+             "## Last 7 days",
+             f"- Notes posted: {num(w.get('notes'))}. Likes {num(w.get('likes'))}, restacks {num(w.get('restacks'))}, replies {num(w.get('replies'))}.",
+             f"- Impressions: {num(w.get('views'))}. Link clicks: {num(w.get('clicks'))}.",
+             f"- Where seen: " + (", ".join(f"{k} {v:,}" for k, v in (w.get('surfaces') or {}).items()) or "unknown") + ".",
+             f"- Who saw them: " + (", ".join(f"{k} {v:,}" for k, v in (w.get('audience') or {}).items()) or "unknown") + "."]
+    if L:
+        lines += ["", f"## {L.get('label', 'Latest Note')}", f"\"{L['first']}\" ({L['when']}, {L['url']})",
+                  f"- Likes {num(L.get('likes'))}, restacks {num(L.get('restacks'))}, replies {num(L.get('replies'))}, impressions {num(L.get('imp'))} "
+                  f"(usual {num(L.get('avg'))}), link clicks {num(L.get('clicks'))}."]
+    if d.get("cards"):
+        lines += ["", "## Review cards (day 1, 3 and 7 vs your usual Note)"]
+        quiet = [k for k in d["cards"] if k["tone"] == "neutral"]
+        shown = [k for k in d["cards"] if k["tone"] != "neutral"] + quiet[:3]
+        usual = lambda v: "not enough Notes yet" if v is None else f"{v:g}"
+        lines += [f"- {k['verdict']}: \"{k['first']}\" ({k['label']}, score {k['score']} vs usual {usual(k['usual'])})" for k in shown]
+        if len(quiet) > 3:
+            lines.append(f"- {len(quiet) - 3} more Notes about usual or with no reactions yet.")
+    lines += ["", "## Readers and money",
+              f"- Free subscribers: {num(d.get('free'))} (typed from Substack on {d.get('free_date') or 'unknown'}).",
+              f"- Paid members (Stripe): {num(m.get('active'))}; new in 7 days: {num(m.get('new_7d'))}; cancelling at renewal: {num(m.get('cancelling'))}; failed payment: {num(m.get('past_due'))}. Comps aren't in Stripe.",
+              f"- Paid sign-ups Substack credits to Notes (Growth sources, 30 days): {num(d.get('paid_from_notes'))}.",
+              "- Monthly revenue before fees, per currency (never add them together): " + (", ".join(f"{k} {v:,.0f}" for k, v in (m.get('mrr') or {}).items()) or "unknown") + "."]
+    lines += ["", "## Conversations"]
+    if c:
+        lines.append(f"- New comments in {c['days']} days: {c['new']} ({c['notes']} on Notes, {c['posts']} on posts). Not answered yet: {c['unanswered']}.")
+        lines += [f"  - {i['who']} on \"{i['where']}\": \"{i['text']}\" ({i['url']})" for i in c["open"]]
+    else:
+        lines.append("- Comments: not collected yet (python3 hub/comments.py).")
+    lines.append(f"- New DMs: {num(ib.get('new'))}, not answered: {num(ib.get('unanswered'))} (as of {ib.get('date')})." if ib else "- DMs: not connected yet.")
+    nx = q.get("next")
+    lines += ["", "## Queue", f"- {q['approved_count']} approved and waiting, {q['scheduled']} scheduled."
+              + (f" Next: {nx['when']} \"{nx['first']}\"." if nx else "")]
+    lines += ["", "## Ask Claude", "- What made the best Note work, and which three Notes should I write next in the same pattern?",
+              "- Draft replies to the unanswered comments in my voice (I approve each one).",
+              "- Which numbers above moved the wrong way, and what is the one change to try this week?"]
+    return "\n".join(lines) + "\n"
+
+
 def render(data, title):
+    data = dict(data, brief=brief(data))
+    if not data.get("sample"):
+        DATA.mkdir(exist_ok=True)
+        (DATA / "claude-brief.md").write_text(data["brief"])
     return PAGE.replace("__TITLE__", title).replace("__DATA__", json.dumps(data).replace("</", "<\\/"))
 
 
