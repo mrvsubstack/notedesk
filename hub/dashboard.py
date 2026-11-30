@@ -660,6 +660,36 @@ for (const id of ['copy', 'copy2']) document.getElementById(id).addEventListener
 """
 
 
+def money_by_note(days=30):
+    """Notes from the last `days` days that Substack credits with money or subscribers: {note id: {...}}.
+    The extension compares this with what it saw last time and tells you when a Note makes money."""
+    notes, now = load_notes().get("notes", {}), datetime.now(timezone.utc)
+    out = {}
+    for nid, n in notes.items():
+        if now - ts(n["date"]) > timedelta(days=days):
+            continue
+        paid, free = conversions(n)
+        rev = revenue(n)
+        if paid or free or rev:
+            out[nid] = {"first": n["first"], "url": n["url"], "paid": paid, "free": free, "revenue": rev}
+    return out
+
+
+def summary(d):
+    """The short version for the extension's side panel."""
+    w, m, c, q, L = d["week"], d.get("money") or {}, d.get("comments") or {}, d["queue"], d.get("latest")
+    tz = ZoneInfo(d.get("tz") or "America/New_York")
+    today = datetime.now(tz).strftime("%Y-%m-%d")
+    today_n = sum(1 for a in q.get("approved", []) if str(a.get("when", "")).startswith(today))
+    return {"sample": d.get("sample"), "handle": d.get("handle"), "best": L, "week": {k: w.get(k) for k in (
+                "notes", "views", "likes", "restacks", "replies", "clicks", "paid_notes", "free_notes", "revenue_notes", "followers_notes")},
+            "paid": m.get("active"), "paid_new_7d": m.get("new_7d"), "mrr": m.get("mrr"),
+            "comments_new": c.get("new"), "unanswered": c.get("unanswered"), "open": (c.get("open") or [])[:3],
+            "dms": (d.get("inbox") or {}).get("new"), "dms_unanswered": (d.get("inbox") or {}).get("unanswered"),
+            "queue_waiting": q.get("approved_count"), "scheduled": q.get("scheduled"), "today": today_n, "next": q.get("next"),
+            "money_by_note": {} if d.get("sample") else money_by_note(), "brief": brief(d)}
+
+
 def brief(d):
     """The week in plain text for Claude (or any AI): paste it in, or point Claude at data/claude-brief.md."""
     num = lambda v: "unknown" if v is None else f"{v:,}" if isinstance(v, int) else str(v)

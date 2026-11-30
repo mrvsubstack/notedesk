@@ -74,12 +74,19 @@ Each scheduled Note shows up in Substack under **Notes → Drafts** with its tim
 While the queue runs, open **http://127.0.0.1:8790/dashboard** (or click **Dashboard** in the panel).
 
 - **Note stats** (likes, restacks, replies) are collected every hour from your public profile while the queue runs. Run `python3 hub/stats.py` to collect once by hand. Comments are collected at the same time (`python3 hub/comments.py` by hand).
-- **Impressions, link clicks, where each Note was seen** (feed, Notes tab, profile, search…) **and who saw it** (followers, subscribers, new people) come from Substack's own *View stats* page, which only you can see. NoteDesk fetches them, at most once an hour, when you open the panel on a substack.com tab. New Notes show "Stats will be available soon" in Substack for a while; the dashboard fills in when Substack does.
+- **Impressions, link clicks, where each Note was seen** (feed, Notes tab, profile, search…) **and who saw it** (followers, subscribers, new people) come from Substack's own *View stats* page, which only you can see. The extension fetches them every hour in the background, even with the panel closed, as long as a substack.com tab is open and the queue is running. Once a day it also re-checks Notes up to 30 days old, because a paid subscriber or "Your Note made you $…" can arrive weeks after a Note posts. New Notes show "Stats will be available soon" in Substack for a while; the dashboard fills in when Substack does.
 - **Free subscribers** are typed in weekly (Substack shows them only to the publication owner). The doctor reminds you when the number is over a week old.
 - **Paid members and revenue** come from Stripe if you add a key (below).
 - **Review cards** compare each Note with your other Notes at the same age. Score = likes + 2 × restacks + 2 × replies. They need at least 5 Notes of the same age to compare.
 
 `python3 hub/dashboard.py --sample` shows the dashboard with made-up numbers. Your real `dashboard.html` and everything in `data/` stay on your computer.
+
+## In the side panel
+- **This week:** your best Note (money first), money and paid subscribers from Notes, comments waiting for your answer, impressions, and Notes going out today. **Copy for Claude** copies the week as plain text.
+- **Badge:** the toolbar icon shows how many comments are waiting for your answer.
+- **Money alerts:** a Chrome notification when a Note makes money or a paid subscriber: "💰 Your Note made you $8 and brought 1 new paid subscriber". Click it to open the Note. Old results are never announced: the first run only remembers what's there.
+
+After updating NoteDesk, open `chrome://extensions` and click the reload arrow on NoteDesk. Chrome asks once for the new permissions (alarms, notifications, storage).
 
 ## Money funnel
 ```bash

@@ -18,7 +18,8 @@ Endpoints (localhost only):
     POST /notes/<id>/scheduled -> {"substack_id": ...}: marks the file scheduled and writes a log line
     GET  /config               -> account handle, image, pacing, timezone, demo flag
     GET  /dashboard            -> the dashboard page
-    GET  /stats/recent         -> ids of Notes from the last 8 days (the panel fetches their views)
+    GET  /stats/recent?days=8  -> ids of Notes from the last N days, 30 at most (the extension fetches their views)
+    GET  /summary              -> this week in short, for the side panel (best Note, money, comments, queue, brief)
     POST /stats/views          -> {note_id: Substack stats cards}, from the panel
 """
 import json, re, sys, threading, time
@@ -107,9 +108,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.page(dashboard.render(data, "NoteDesk Sample" if DEMO else "NoteDesk Dashboard"))
             except Exception as e:
                 return self.send(500, {"error": f"Dashboard failed: {e}. Run: python3 hub/doctor.py"})
-        if self.path == "/stats/recent":
+        if self.path.split("?")[0] == "/stats/recent":
             import stats
-            return self.send(200, [] if DEMO else stats.recent_ids())
+            m = re.search(r"[?&]days=(\d+)", self.path)
+            return self.send(200, [] if DEMO else stats.recent_ids(min(int(m.group(1)) if m else 8, 30)))
+        if self.path == "/summary":
+            import dashboard
+            try:
+                return self.send(200, dashboard.summary(dashboard.sample_data() if DEMO else dashboard.real_data()))
+            except Exception as e:
+                return self.send(500, {"error": f"Summary failed: {e}"})
         if self.path == "/notes":
             try:
                 return self.send(200, notes())

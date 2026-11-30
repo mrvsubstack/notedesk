@@ -31,31 +31,39 @@ async function whoAmI() {
   return me.ok ? { handle: (await me.json()).handle } : { error: me.status };
 }
 
-// Read-only: Substack's "View stats" data for each of your recent Notes.
-async function noteStatsInPage(ids) {
-  const out = {};
-  for (const id of ids) {
-    const r = await fetch(`/api/v1/note_stats/c-${id}`, { credentials: 'include' });
-    if (r.status === 429) break;  // Substack asked us to slow down: stop here, try next time
-    if (r.ok) out[id] = (await r.json()).cards || [];
-    await new Promise((res) => setTimeout(res, 800));
-  }
-  return out;
+// Note stats are fetched by the background worker (background.js) every hour, even with this panel closed.
+async function fetchViews(force) {
+  if (force) $('status').textContent = 'Fetching Note stats…';
+  const r = await chrome.runtime.sendMessage({ type: force ? 'stats-now' : 'summary-now' });
+  if (r && !r.error) showWeek(r);
+  if (force) $('status').textContent = r && r.error ? 'Note stats: open a substack.com tab and start the queue.' : 'Note stats updated.';
 }
 
-async function fetchViews(force) {
-  let last = 0;
-  try { last = Number(localStorage.getItem('viewsAt') || 0); } catch {}
-  if (!force && Date.now() - last < 3600e3) return;
-  if (cfg.demo) return;
-  const ids = await (await fetch(`${HUB}/stats/recent`)).json();
-  const tab = await substackTab();
-  if (!ids.length || !tab) return;
-  $('status').textContent = `Fetching views for ${ids.length} Notes…`;
-  const [{ result }] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, world: 'MAIN', func: noteStatsInPage, args: [ids] });
-  await fetch(`${HUB}/stats/views`, { method: 'POST', body: JSON.stringify(result || {}) });
-  try { localStorage.setItem('viewsAt', String(Date.now())); } catch {}
-  $('status').textContent = `Views checked for ${Object.keys(result || {}).length} Notes`;
+// "This week" strip: the dashboard in five lines.
+const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const num = (v) => v === null || v === undefined ? '–' : Number(v).toLocaleString();
+const money = (o) => !o || !Object.keys(o).length ? '' : Object.entries(o).map(([c, v]) => c === 'SUBSTACK' ? num(v)
+  : new Intl.NumberFormat(undefined, { style: 'currency', currency: c, maximumFractionDigits: 0 }).format(v)).join(' + ');
+let brief = '';
+function showWeek(s) {
+  if (!s || s.error) return;
+  brief = s.brief || '';
+  const w = s.week || {}, b = s.best;
+  const made = money(w.revenue_notes);
+  const rows = [
+    b ? `<div class="best"><span>${esc(b.label || 'Best Note')}</span><a href="${esc(b.url)}" target="_blank" rel="noopener">${esc(b.first)}</a>
+         <small>${b.revenue && Object.keys(b.revenue).length ? '💰 made ' + money(b.revenue) + ' · ' : ''}${b.paid ? b.paid + ' paid · ' : ''}${num(b.imp)} impressions · ${num(b.likes)} likes</small></div>` : '',
+    `<div class="tiles">
+       <div class="${w.paid_notes || made ? 'win' : ''}"><b>${made || num(w.paid_notes)}</b><span>${made ? 'made by Notes' : 'paid from Notes'}</span></div>
+       <div class="${s.unanswered ? 'warn' : ''}"><b>${num(s.unanswered)}</b><span>comments to answer</span></div>
+       <div><b>${num(w.views)}</b><span>impressions, 7 days</span></div>
+       <div><b>${num(s.today)}</b><span>Notes going out today</span></div>
+     </div>`,
+    (s.open || []).length ? `<ul class="open">${s.open.map((c) => `<li><a href="${esc(c.url)}" target="_blank" rel="noopener"><b>${esc(c.who)}:</b> ${esc(c.text)}</a></li>`).join('')}</ul>` : '',
+  ];
+  $('week').innerHTML = rows.join('');
+  $('week').hidden = false;
+  $('copyBtn').hidden = !brief;
 }
 
 function localTime(iso) {
@@ -159,4 +167,10 @@ async function load() {
 $('refresh').addEventListener('click', async () => { await load(); fetchViews(true).catch(() => {}); });
 $('checkBtn').addEventListener('click', checkSetup);
 $('dashBtn').addEventListener('click', () => chrome.tabs.create({ url: `${HUB}/dashboard` }));
+$('copyBtn').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(brief); $('copyBtn').textContent = 'Copied'; }
+  catch { $('copyBtn').textContent = 'Copy failed'; }
+  setTimeout(() => { $('copyBtn').textContent = 'Copy for Claude'; }, 1600);
+});
+chrome.storage.local.get('summary').then(({ summary }) => showWeek(summary)).catch(() => {});
 load().then(() => fetchViews(false)).catch(() => {});

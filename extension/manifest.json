@@ -1,12 +1,15 @@
 {
   "manifest_version": 3,
   "name": "NoteDesk",
-  "version": "0.2.0",
-  "description": "For Substack: schedule your approved Notes from a local queue, one click per Note. Nothing posts without your click.",
+  "version": "0.3.0",
+  "description": "For Substack: schedule approved Notes from a local queue, see which Notes make money, and get told when one does. Nothing posts without your click.",
   "permissions": [
     "sidePanel",
     "scripting",
-    "tabs"
+    "tabs",
+    "alarms",
+    "notifications",
+    "storage"
   ],
   "host_permissions": [
     "https://substack.com/*",
