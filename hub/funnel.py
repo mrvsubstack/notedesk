@@ -49,6 +49,27 @@ def stripe_key(cfg):
     return None
 
 
+def monthly_amounts(s):
+    """What one subscription is worth per month, per currency, in cents (yearly / 12, coupons taken off)."""
+    coupons = {}
+    for x in (s.get("discounts") or []) + ([s["discount"]] if s.get("discount") else []):
+        c = x.get("coupon") if isinstance(x, dict) else None
+        if isinstance(c, dict):
+            coupons[c.get("id")] = c  # the same coupon can be listed twice
+    out = {}
+    for item in s["items"]["data"]:
+        price, qty = item["price"], item.get("quantity", 1) or 1
+        interval, amount = price["recurring"]["interval"], (price.get("unit_amount") or 0) * qty
+        for c in coupons.values():
+            if c.get("percent_off"):
+                amount = amount * (100 - c["percent_off"]) / 100
+            elif c.get("amount_off"):
+                amount = max(0, amount - c["amount_off"])
+        cur = price.get("currency", "usd").upper()
+        out[cur] = out.get(cur, 0) + round(amount / 12 if interval == "year" else amount)
+    return out, bool(coupons)
+
+
 def stripe_money(api_key):
     """Paid members and money from Stripe, counts only (no names or emails are kept).
     Plans come in several currencies, so revenue is kept per currency (mrr_by_currency, in cents) and never added
@@ -67,10 +88,21 @@ def stripe_money(api_key):
             after = d["data"][-1]["id"]
     month = lambda ts: datetime.fromtimestamp(ts, ET).strftime("%Y-%m")
     out = {"active": 0, "monthly": 0, "yearly": 0, "past_due": 0, "cancelling": 0, "discounted": 0,
-           "mrr_by_currency": {}, "new_by_month": {}, "canceled_by_month": {}, "new_7d": 0}
+           "mrr_by_currency": {}, "new_by_month": {}, "canceled_by_month": {}, "new_7d": 0,
+           "lost_7d": 0, "new_mrr_7d": {}, "lost_mrr_7d": {}, "new_days_7d": []}
     week_ago = datetime.now(ET).timestamp() - 7 * 86400
     for s in subs:
-        out["new_7d"] += s["created"] >= week_ago and s["status"] != "incomplete_expired"
+        amounts, _ = monthly_amounts(s)
+        if s["created"] >= week_ago:  # counts, money and the day only: no names or emails
+            out["new_7d"] += 1
+            out["new_days_7d"].append(datetime.fromtimestamp(s["created"], ET).strftime("%Y-%m-%d"))
+            for cur, v in amounts.items():
+                out["new_mrr_7d"][cur] = out["new_mrr_7d"].get(cur, 0) + v
+        ended = s.get("ended_at") or s.get("canceled_at")
+        if s["status"] == "canceled" and ended and ended >= week_ago:
+            out["lost_7d"] += 1
+            for cur, v in amounts.items():
+                out["lost_mrr_7d"][cur] = out["lost_mrr_7d"].get(cur, 0) + v
         out["new_by_month"][month(s["created"])] = out["new_by_month"].get(month(s["created"]), 0) + 1
         if s["status"] == "canceled":
             when = s.get("ended_at") or s.get("canceled_at") or s["created"]
@@ -81,23 +113,11 @@ def stripe_money(api_key):
             continue
         out["active"] += 1
         out["cancelling"] += bool(s.get("cancel_at_period_end"))
-        coupons = {}
-        for x in (s.get("discounts") or []) + ([s["discount"]] if s.get("discount") else []):
-            c = x.get("coupon") if isinstance(x, dict) else None
-            if isinstance(c, dict):
-                coupons[c.get("id")] = c  # the same coupon can be listed twice
-        out["discounted"] += bool(coupons)
+        out["discounted"] += bool(monthly_amounts(s)[1])
         for item in s["items"]["data"]:
-            price, qty = item["price"], item.get("quantity", 1) or 1
-            interval, amount = price["recurring"]["interval"], (price.get("unit_amount") or 0) * qty
-            for c in coupons.values():
-                if c.get("percent_off"):
-                    amount = amount * (100 - c["percent_off"]) / 100
-                elif c.get("amount_off"):
-                    amount = max(0, amount - c["amount_off"])
-            cur = price.get("currency", "usd").upper()
-            out["yearly" if interval == "year" else "monthly"] += 1
-            out["mrr_by_currency"][cur] = out["mrr_by_currency"].get(cur, 0) + round(amount / 12 if interval == "year" else amount)
+            out["yearly" if item["price"]["recurring"]["interval"] == "year" else "monthly"] += 1
+        for cur, v in amounts.items():
+            out["mrr_by_currency"][cur] = out["mrr_by_currency"].get(cur, 0) + v
     return out
 
 
@@ -145,7 +165,10 @@ def real_data():
     return {"sample": False, "asof": datetime.now(ET).strftime("%Y-%m-%d %H:%M ET"), "sources_date": gs.get("date"),
             "rows": rows, "error": err, "free_total": gs.get("free_total"),
             "money": {"active": st.get("active"), "monthly": st.get("monthly"), "yearly": st.get("yearly"),
-                      "past_due": st.get("past_due"), "new_7d": st.get("new_7d"), "cancelling": st.get("cancelling"), "discounted": st.get("discounted"),
+                      "past_due": st.get("past_due"), "new_7d": st.get("new_7d"), "lost_7d": st.get("lost_7d"),
+                      "new_mrr_7d": {c: v / 100 for c, v in (st.get("new_mrr_7d") or {}).items()},
+                      "lost_mrr_7d": {c: v / 100 for c, v in (st.get("lost_mrr_7d") or {}).items()},
+                      "new_days_7d": sorted(st.get("new_days_7d") or []), "cancelling": st.get("cancelling"), "discounted": st.get("discounted"),
                       "mrr": {c: v / 100 for c, v in sorted((st.get("mrr_by_currency") or {}).items(), key=lambda x: -x[1])} or None,
                       "months": [{"m": m, "won": st["new_by_month"].get(m, 0), "lost": st["canceled_by_month"].get(m, 0)} for m in months]}}
 
@@ -156,7 +179,8 @@ def sample_data():
             ("linkedin", 60, 31000, 45, 2), ("facebook", 90, 12000, 15, 0)]
     return {"sample": True, "asof": "sample", "sources_date": "sample", "error": None, "free_total": 12000,
             "rows": [{"key": k, "name": NAMES[k], "sent": s, "reach": r, "free": f, "paid": p} for k, s, r, f, p in rows],
-            "money": {"active": 40, "new_7d": 3, "monthly": 25, "yearly": 15, "past_due": 1, "cancelling": 2, "discounted": 3,
+            "money": {"active": 40, "new_7d": 3, "lost_7d": 1, "new_mrr_7d": {"USD": 24.0}, "lost_mrr_7d": {"USD": 8.0},
+                      "new_days_7d": ["2031-01-02", "2031-01-02", "2031-01-04"], "monthly": 25, "yearly": 15, "past_due": 1, "cancelling": 2, "discounted": 3,
                       "mrr": {"USD": 290.0},
                       "months": [{"m": m, "won": w, "lost": l} for m, w, l in
                                  [("Jun", 4, 1), ("Jul", 5, 2), ("Aug", 6, 1), ("Sep", 5, 3), ("Oct", 8, 2), ("Nov", 9, 2)]]}}
