@@ -78,34 +78,82 @@ async function substackTab() {
 }
 
 let lastRun = 0;
+let running = false; // a batch is going: single buttons wait
+let stop = false;    // Stop button pressed during a batch
+const BATCH_MAX = 10; // Substack sees one tab scheduling in a burst: keep each batch small
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Sends one Note to Substack and marks its queue file. Returns the line to show under the Note; throws on failure.
+async function sendOne(note) {
+  if (cfg.demo) return `Demo: this would schedule the Note for ${note.when} ${note.tz}. Nothing was sent.`;
+  lastRun = Date.now();
+  const tab = await substackTab();
+  if (!tab) throw new Error('Open substack.com in a tab first (signed in), then click again.');
+  const [{ result }] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, world: 'MAIN', func: scheduleInPage, args: [note, { ...cfg, image_url: note.image_url }] });
+  if (!result || result.error) throw new Error(result ? result.error : 'No answer from the Substack tab.');
+  const r = await fetch(`${HUB}/notes/${encodeURIComponent(note.id)}/scheduled`, { method: 'POST', body: JSON.stringify({ substack_id: result.id }) });
+  return r.ok ? `Scheduled for ${note.when} ${note.tz} and logged.` : `Scheduled in Substack (id ${result.id}), but the queue file was not updated: mark it by hand.`;
+}
+
+// Side panels can't show confirm() pop-ups, so confirming is a second click on the same button within 10 seconds.
+function arm(button, label, idle, msg, text) {
+  if (button.dataset.armed === '1') { button.dataset.armed = ''; button.textContent = idle; return true; }
+  button.dataset.armed = '1'; button.textContent = label;
+  msg.className = 'msg'; msg.textContent = text;
+  setTimeout(() => { if (button.dataset.armed === '1' && !button.disabled) { button.dataset.armed = ''; button.textContent = idle; msg.textContent = ''; } }, 10000);
+  return false;
+}
+
 async function schedule(note, button, msg) {
+  if (running) { msg.className = 'msg'; msg.textContent = 'A batch is running. Wait for it to finish.'; return; }
   const wait = (cfg.seconds_between * 1000) - (Date.now() - lastRun);
   if (wait > 0) { msg.className = 'msg'; msg.textContent = `Pacing: wait ${Math.ceil(wait / 1000)}s so Substack doesn't rate-limit you.`; return; }
-  // Side panels can't show confirm() pop-ups, so the confirmation is a second click on the same button.
-  if (button.dataset.armed !== '1') {
-    button.dataset.armed = '1';
-    button.textContent = `Click again to schedule: ${note.when} ${note.tz} on @${cfg.expected_handle}`;
-    msg.className = 'msg'; msg.textContent = `That is ${localTime(note.trigger_at)} your time. Not sure? Wait 10 seconds and it resets.`;
-    setTimeout(() => { if (button.dataset.armed === '1' && !button.disabled) { button.dataset.armed = ''; button.textContent = 'Schedule this Note'; msg.textContent = ''; } }, 10000);
-    return;
-  }
-  button.dataset.armed = '';
-  button.textContent = 'Schedule this Note';
-  if (cfg.demo) { msg.className = 'msg ok'; msg.textContent = `Demo: this would schedule the Note for ${note.when} ${note.tz}. Nothing was sent.`; return; }
-  button.disabled = true; lastRun = Date.now();
+  if (!arm(button, `Click again to schedule: ${note.when} ${note.tz} on @${cfg.expected_handle}`, 'Schedule this Note', msg,
+    `That is ${localTime(note.trigger_at)} your time. Not sure? Wait 10 seconds and it resets.`)) return;
+  button.disabled = true;
   msg.className = 'msg'; msg.textContent = 'Scheduling…';
-  try {
-    const tab = await substackTab();
-    if (!tab) throw new Error('Open substack.com in a tab first (signed in), then click again.');
-    const [{ result }] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, world: 'MAIN', func: scheduleInPage, args: [note, { ...cfg, image_url: note.image_url }] });
-    if (!result || result.error) throw new Error(result ? result.error : 'No answer from the Substack tab.');
-    const r = await fetch(`${HUB}/notes/${encodeURIComponent(note.id)}/scheduled`, { method: 'POST', body: JSON.stringify({ substack_id: result.id }) });
-    msg.className = 'msg ok';
-    msg.textContent = r.ok ? `Scheduled for ${note.when} ${note.tz} and logged.` : `Scheduled in Substack (id ${result.id}), but the queue file was not updated: mark it by hand.`;
-  } catch (e) {
-    button.disabled = false;
-    msg.className = 'msg bad'; msg.textContent = e.message;
+  try { msg.className = 'msg ok'; msg.textContent = await sendOne(note); }
+  catch (e) { button.disabled = false; msg.className = 'msg bad'; msg.textContent = e.message; }
+}
+
+// "Schedule all approved": the next 10 Notes in time order, paced, stopping at the first problem.
+let cards = []; // [{note, btn, msg}] in time order, filled by render()
+async function scheduleAll() {
+  const btn = $('allBtn'), msg = $('allMsg');
+  const todo = cards.filter((c) => !c.btn.disabled).slice(0, BATCH_MAX);
+  if (!todo.length || running) return;
+  const first = todo[0].note, last = todo[todo.length - 1].note;
+  const idle = btn.textContent;
+  if (!arm(btn, `Click again to schedule ${todo.length} Note${todo.length === 1 ? '' : 's'} on @${cfg.expected_handle}`, idle, msg,
+    `From ${first.when} to ${last.when} ${first.tz}, ${cfg.seconds_between}s apart. Check the list below first. Not sure? Wait 10 seconds and it resets.`)) return;
+  running = true; btn.disabled = true; $('stopBtn').hidden = false; stop = false;
+  let done = 0;
+  for (const c of todo) {
+    if (stop) break;
+    const wait = (cfg.seconds_between * 1000) - (Date.now() - lastRun);
+    if (wait > 0) await sleep(wait);
+    msg.className = 'msg'; msg.textContent = `Scheduling ${done + 1} of ${todo.length}…`;
+    c.btn.disabled = true; c.msg.className = 'msg'; c.msg.textContent = 'Scheduling…';
+    try { c.msg.className = 'msg ok'; c.msg.textContent = await sendOne(c.note); done++; }
+    catch (e) {
+      c.btn.disabled = false; c.msg.className = 'msg bad'; c.msg.textContent = e.message;
+      msg.className = 'msg bad'; msg.textContent = `Stopped after ${done} of ${todo.length}: ${e.message} The rest were not sent.`;
+      break;
+    }
   }
+  if (msg.className !== 'msg bad') {
+    msg.className = 'msg ok';
+    msg.textContent = stop ? `Stopped. ${done} of ${todo.length} scheduled; the rest were not sent.`
+      : `${done} Note${done === 1 ? '' : 's'} scheduled${cfg.demo ? ' (demo: nothing sent)' : ' and logged'}.`;
+  }
+  running = false; $('stopBtn').hidden = true; updateAll();
+}
+
+function updateAll() {
+  const left = cards.filter((c) => !c.btn.disabled).length;
+  $('batch').hidden = left < 2;
+  $('allBtn').disabled = running || !left;
+  $('allBtn').textContent = left > BATCH_MAX ? `Schedule the next ${BATCH_MAX} Notes` : `Schedule all ${left} approved Notes`;
 }
 
 async function checkSetup() {
@@ -128,8 +176,9 @@ async function checkSetup() {
 
 function render(notes) {
   const list = $('list');
-  list.textContent = '';
-  if (!notes.length) { list.innerHTML = '<p class="empty">No approved Notes in the queue. Set a Note\'s status to approved after you\'ve said yes to it.</p>'; return; }
+  list.textContent = ''; cards = [];
+  notes = [...notes].sort((a, b) => String(a.trigger_at).localeCompare(String(b.trigger_at)));
+  if (!notes.length) { list.innerHTML = '<p class="empty">No approved Notes in the queue. Set a Note\'s status to approved after you\'ve said yes to it.</p>'; updateAll(); return; }
   for (const note of notes) {
     const card = document.createElement('div'); card.className = 'note';
     const when = document.createElement('div'); when.className = 'when';
@@ -145,7 +194,9 @@ function render(notes) {
     if (note.in_past) { btn.disabled = true; msg.textContent = 'This time has passed. Give it a new "when".'; }
     btn.addEventListener('click', () => schedule(note, btn, msg));
     card.append(...parts, pre, btn, msg); list.append(card);
+    cards.push({ note, btn, msg });
   }
+  updateAll();
 }
 
 async function load() {
@@ -165,6 +216,8 @@ async function load() {
 }
 
 $('refresh').addEventListener('click', async () => { await load(); fetchViews(true).catch(() => {}); });
+$('allBtn').addEventListener('click', scheduleAll);
+$('stopBtn').addEventListener('click', () => { stop = true; $('allMsg').textContent = 'Stopping after this Note…'; });
 $('checkBtn').addEventListener('click', checkSetup);
 $('dashBtn').addEventListener('click', () => chrome.tabs.create({ url: `${HUB}/dashboard` }));
 $('copyBtn').addEventListener('click', async () => {

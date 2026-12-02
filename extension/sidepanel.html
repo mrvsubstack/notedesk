@@ -40,15 +40,19 @@
   .open { list-style:none; margin:10px 0 0; padding:0; display:flex; flex-direction:column; gap:6px; font-size:12px; }
   .open li { border-left:3px solid var(--bad); padding-left:8px; }
   .bar { flex-wrap:wrap; }
+  #batch { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin-bottom:12px; display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  #batch[hidden] { display:none; }
+  #allMsg { flex-basis:100%; margin:0; }
 </style>
 </head>
 <body>
   <h1>NoteDesk</h1>
-  <p class="sub">Your week on Substack, and approved Notes from your local queue. Each click schedules one Note in Substack's own scheduler.</p>
+  <p class="sub">Your week on Substack, and approved Notes from your local queue. Schedule one Note at a time, or up to 10 in one go. Nothing is sent until you click twice.</p>
   <p class="banner" id="demo" hidden>Demo mode: sample Notes. Nothing is sent to Substack.</p>
   <div class="bar"><button id="refresh" type="button">Refresh</button><button id="checkBtn" type="button">Check setup</button><button id="dashBtn" type="button">Dashboard</button><button id="copyBtn" type="button" hidden>Copy for Claude</button><span id="status"></span></div>
   <div id="check"></div>
   <section id="week" hidden aria-label="This week"></section>
+  <div id="batch" hidden><button id="allBtn" class="go" type="button">Schedule all approved</button><button id="stopBtn" type="button" hidden>Stop</button><div id="allMsg" class="msg"></div></div>
   <div id="list"></div>
   <script src="sidepanel.js"></script>
 </body>

@@ -11,7 +11,7 @@ Free and open source (MIT). No account, no server, no AI required.
 
 <sub>The dashboard with sample data. Your own numbers stay on your computer.</sub>
 
-- **Notes queue:** write Notes as simple text files, approve them, and schedule each one into Substack's own scheduler with two clicks.
+- **Notes queue:** write Notes as simple text files, approve them, and schedule them into Substack's own scheduler: one Note with two clicks, or up to 10 at once with **Schedule all approved**.
 - **Your formatting kept:** bold hook, one paragraph per line, prompts in quote blocks, long prompts in code blocks, your link last, your image attached.
 - **Dashboard:** a big-screen view of your best Note of the week, impressions per day and plain-English insights, plus free and paid subscribers, monthly revenue, every Note's likes, restacks, replies, impressions and link clicks, where it was seen and who saw it, your queue, and the money funnel, on one page.
 - **Review cards:** 1, 3 and 7 days after each Note, a card says whether it beat your usual Note: *went viral* (5× your usual), *do more like this*, *about usual*, or *rework or drop*.
@@ -66,7 +66,7 @@ Demo mode shows sample Notes and never sends anything to Substack.
    ```bash
    python3 hub/queue_server.py
    ```
-5. On a substack.com tab, open NoteDesk, click **Check setup**, then **Schedule this Note** twice on each Note you want to send.
+5. On a substack.com tab, open NoteDesk, click **Check setup**, then **Schedule this Note** twice on each Note you want to send. With two or more approved Notes, **Schedule all approved** sends the next 10 in time order, 5 seconds apart (`seconds_between`), and stops at the first error or when you click **Stop**. It also needs two clicks, and names the first and last date before it starts.
 
 Each scheduled Note shows up in Substack under **Notes → Drafts** with its time. Its queue file changes to `status: scheduled`, and a line is added to `log.md`.
 
@@ -112,7 +112,7 @@ python3 hub/tag_link.py x memory-audit
 Use the tagged link anywhere outside Substack. Notes inside Substack don't need one.
 
 ## Read this first
-- **Not an official API.** Substack has no public API for Notes. NoteDesk uses the same calls Substack's own Notes page makes, from your own signed-in tab, one Note at a time. Substack can change them at any time, and NoteDesk stops at the first error.
+- **Not an official API.** Substack has no public API for Notes. NoteDesk uses the same calls Substack's own Notes page makes, from your own signed-in tab, one Note at a time, with a pause between Notes and at most 10 per batch. Substack can change them at any time, and NoteDesk stops at the first error.
 - **Pacing.** NoteDesk waits a few seconds between Notes (`seconds_between`). In our own use, Substack started refusing requests after about 60 Notes in 10 minutes.
 - **Gentle reading.** Stats are read once an hour at most, one request at a time, and NoteDesk stops when Substack asks it to slow down.
 - **Your data stays local.** There's no NoteDesk server. Your Substack login stays in Chrome, your Stripe key stays in `data/`, and your Notes and numbers stay in this folder.
