@@ -285,7 +285,7 @@ def real_data():
 
 def sample_data():
     f = funnel.sample_data()
-    hist = [{"d": (date(2031, 1, 1) + timedelta(days=7 * i)).isoformat(), "free": 11000 + 140 * i, "paid": 30 + i} for i in range(9)]
+    hist = [{"d": (date(2031, 1, 1) + timedelta(days=7 * i)).isoformat(), "free": 11000 + 140 * i, "paid": 232 + i} for i in range(9)]
     card = lambda label, first, l, r, rp, v, verdict, tone: {"paid": 3 if tone == "viral" else 1 if tone == "good" else 0,
                                                             "revenue": {"USD": 24.0} if tone == "viral" else {"USD": 8.0} if tone == "good" else {},
                                                             "free": v // 300, "clicks": v // 60, "avg": 880, "label": label, "first": first, "url": "#", "likes": l, "restacks": r,
