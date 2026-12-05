@@ -179,9 +179,9 @@ def sample_data():
             ("linkedin", 60, 31000, 45, 2), ("facebook", 90, 12000, 15, 0)]
     return {"sample": True, "asof": "sample", "sources_date": "sample", "error": None, "free_total": 12000,
             "rows": [{"key": k, "name": NAMES[k], "sent": s, "reach": r, "free": f, "paid": p} for k, s, r, f, p in rows],
-            "money": {"active": 40, "new_7d": 3, "lost_7d": 1, "new_mrr_7d": {"USD": 24.0}, "lost_mrr_7d": {"USD": 8.0},
-                      "new_days_7d": ["2031-01-02", "2031-01-02", "2031-01-04"], "monthly": 25, "yearly": 15, "past_due": 1, "cancelling": 2, "discounted": 3,
-                      "mrr": {"USD": 290.0},
+            "money": {"active": 240, "new_7d": 3, "lost_7d": 1, "new_mrr_7d": {"USD": 24.0}, "lost_mrr_7d": {"USD": 8.0},
+                      "new_days_7d": ["2031-01-02", "2031-01-02", "2031-01-04"], "monthly": 150, "yearly": 90, "past_due": 1, "cancelling": 2, "discounted": 3,
+                      "mrr": {"USD": 12000.0},
                       "months": [{"m": m, "won": w, "lost": l} for m, w, l in
                                  [("Jun", 4, 1), ("Jul", 5, 2), ("Aug", 6, 1), ("Sep", 5, 3), ("Oct", 8, 2), ("Nov", 9, 2)]]}}
 
